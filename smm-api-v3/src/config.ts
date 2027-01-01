@@ -13,18 +13,22 @@ const envProviderSchema = z.object({
 export type EnvProviderConfig = z.infer<typeof envProviderSchema>;
 
 const configSchema = z.object({
-  NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  NODE_ENV: z.string().trim().pipe(z.enum(["development", "test", "production"])).default("development"),
   PORT: z.coerce.number().int().positive().max(65535).default(3000),
-  LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
+  LOG_LEVEL: z.string().trim().pipe(z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])).default("info"),
   TRUST_PROXY: z
     .string()
     .optional()
-    .transform((v) => v === "true" || v === "1"),
-  DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
-  REDIS_URL: z.string().min(1, "REDIS_URL is required"),
-  API_KEY_PEPPER: z.string().min(16, "API_KEY_PEPPER must be at least 16 characters"),
+    .transform((v) => {
+      const t = v?.trim();
+      return t === "true" || t === "1";
+    }),
+  DATABASE_URL: z.string().trim().min(1, "DATABASE_URL is required"),
+  REDIS_URL: z.string().trim().min(1, "REDIS_URL is required"),
+  API_KEY_PEPPER: z.string().trim().min(16, "API_KEY_PEPPER must be at least 16 characters"),
   PROVIDER_ENCRYPTION_KEY: z
     .string()
+    .trim()
     .regex(/^[0-9a-fA-F]{64}$/, "PROVIDER_ENCRYPTION_KEY must be a 64-character hex string (32 bytes)"),
   RATE_LIMIT_MAX_PER_MIN: z.coerce.number().int().positive().default(120),
   RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().positive().default(60),
