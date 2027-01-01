@@ -35,6 +35,19 @@ export interface ProviderBalanceResult {
   currency: string;
 }
 
+export interface ProviderServiceItem {
+  externalServiceId: string;
+  name: string;
+  category: string;
+  type: string;
+  rate: string;
+  min: number;
+  max: number;
+  refill: boolean;
+  cancel: boolean;
+  dripfeed: boolean;
+}
+
 export interface ProviderRefillResult {
   providerRefillId: string;
 }
@@ -72,6 +85,7 @@ export interface ProviderAdapter {
   readonly code: string;
   readonly name: string;
   readonly adapterType: "STANDARD_V2" | "NOTPANEL_V3";
+  getServices(): Promise<ProviderServiceItem[]>;
   addOrder(input: ProviderAddOrderInput): Promise<ProviderAddOrderResult>;
   getStatus(providerOrderId: string): Promise<ProviderStatusResult>;
   getBalance(): Promise<ProviderBalanceResult>;

@@ -9,7 +9,7 @@ export interface ProviderRegistry {
   getAdapterForProvider(provider: Provider): ProviderAdapter | null;
 }
 
-export function buildAdapter(params: {
+export type AdapterFactoryParams = {
   code: string;
   name: string;
   adapterType: ProviderAdapterType;
@@ -17,11 +17,33 @@ export function buildAdapter(params: {
   apiKey: string;
   timeoutMs: number;
   fetchImpl?: typeof fetch;
-}): ProviderAdapter {
-  if (params.adapterType === "NOTPANEL_V3") {
-    return new NotPanelV3ProviderAdapter(params);
+};
+
+export type AdapterFactory = (params: AdapterFactoryParams) => ProviderAdapter;
+
+const adapterFactories = new Map<string, AdapterFactory>([
+  ["STANDARD_V2", (params) => new StandardV2ProviderAdapter(params)],
+  ["NOTPANEL_V3", (params) => new NotPanelV3ProviderAdapter(params)],
+]);
+
+/**
+ * Register a custom provider adapter factory so additional adapters can be added
+ * without modifying the core registry lookup logic.
+ */
+export function registerAdapterFactory(adapterType: string, factory: AdapterFactory): void {
+  adapterFactories.set(adapterType.toUpperCase(), factory);
+}
+
+export function listRegisteredAdapterTypes(): string[] {
+  return Array.from(adapterFactories.keys());
+}
+
+export function buildAdapter(params: AdapterFactoryParams): ProviderAdapter {
+  const factory = adapterFactories.get(params.adapterType.toUpperCase());
+  if (!factory) {
+    throw new Error(`Unsupported provider adapter type: ${params.adapterType}`);
   }
-  return new StandardV2ProviderAdapter(params);
+  return factory(params);
 }
 
 /**

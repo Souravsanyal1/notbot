@@ -9,12 +9,14 @@ import { createAccountRateLimitMiddleware } from "./middleware/rateLimit.js";
 import type { RateLimiter } from "./lib/redis.js";
 import { createApiV3Router } from "./routes/apiV3.js";
 import type { OrderService } from "./services/orderService.js";
+import type { WebhookRepository } from "./services/webhookRepository.js";
 
 export interface CreateAppDeps {
   apiKeyRepo: ApiKeyRepository;
   apiKeyPepper: string;
   rateLimiter: RateLimiter;
   orderService: OrderService;
+  webhookRepo?: WebhookRepository;
   logger: Logger;
   trustProxy?: boolean;
   healthCheck?: () => Promise<{ db: boolean; redis: boolean }>;
@@ -82,6 +84,7 @@ export function createApp(deps: CreateAppDeps): Express {
   const rateLimitMiddleware = createAccountRateLimitMiddleware(deps.rateLimiter);
   const apiV3Router = createApiV3Router({
     orderService: deps.orderService,
+    webhookRepo: deps.webhookRepo,
     authMiddleware,
     rateLimitMiddleware,
   });

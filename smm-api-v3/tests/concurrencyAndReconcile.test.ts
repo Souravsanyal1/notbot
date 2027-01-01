@@ -125,6 +125,7 @@ describe("concurrency, refill/cancel idempotency, and SUBMISSION_UNKNOWN reconci
       code: "prov_a",
       name: "Provider A",
       adapterType: "NOTPANEL_V3",
+      getServices: vi.fn(async () => []),
       addOrder: vi.fn(async () => {
         throw new Error("addOrder must NEVER be called during reconciliation");
       }),
@@ -197,6 +198,7 @@ describe("concurrency, refill/cancel idempotency, and SUBMISSION_UNKNOWN reconci
       code: "prov_a",
       name: "Provider A",
       adapterType: "STANDARD_V2",
+      getServices: vi.fn(async () => []),
       addOrder: vi.fn(),
       getStatus: vi.fn(),
       getBalance: vi.fn(),

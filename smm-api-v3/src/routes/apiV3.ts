@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { Router, type NextFunction, type Request, type Response } from "express";
 import { ApiError } from "../errors.js";
 import type { OrderService } from "../services/orderService.js";
+import { createInMemoryWebhookRepository, type WebhookRepository } from "../services/webhookRepository.js";
 import {
   addOrderSchema,
   baseRequestSchema,
@@ -16,29 +17,20 @@ import {
   webhookRemoveSchema,
 } from "../validation/apiV3.js";
 
-interface WebhookEntry {
-  id: string;
-  accountId: string;
-  url: string;
-  events: string[];
-  secret: string;
-  createdAt: string;
-}
-
-const webhooksByAccount = new Map<string, Map<string, WebhookEntry>>();
-
 export function signWebhookPayload(secret: string, timestamp: string, body: string): string {
   return crypto.createHmac("sha256", secret).update(`${timestamp}.${body}`, "utf8").digest("hex");
 }
 
 export interface ApiV3RouterDeps {
   orderService: OrderService;
+  webhookRepo?: WebhookRepository;
   authMiddleware: (req: Request, res: Response, next: NextFunction) => void | Promise<void>;
   rateLimitMiddleware: (req: Request, res: Response, next: NextFunction) => void | Promise<void>;
 }
 
 export function createApiV3Router(deps: ApiV3RouterDeps): Router {
   const router = Router();
+  const webhookRepo = deps.webhookRepo ?? createInMemoryWebhookRepository();
 
   router.post(
     "/",
@@ -218,50 +210,40 @@ export function createApiV3Router(deps: ApiV3RouterDeps): Router {
                   "refill.completed",
                   "refill.rejected",
                 ];
-            let acctMap = webhooksByAccount.get(auth.accountId);
-            if (!acctMap) {
-              acctMap = new Map();
-              webhooksByAccount.set(auth.accountId, acctMap);
-            }
-            const entry: WebhookEntry = {
+            const entry = await webhookRepo.create({
               id,
               accountId: auth.accountId,
               url: input.url,
               events,
               secret,
-              createdAt: new Date().toISOString(),
-            };
-            acctMap.set(id, entry);
+            });
             res.status(200).json({
               id: entry.id,
               webhook_id: entry.id,
               url: entry.url,
               events: entry.events,
               secret: entry.secret,
-              created_at: entry.createdAt,
+              created_at: entry.createdAt.toISOString(),
             });
             return;
           }
 
           case "webhook.remove": {
             const input = webhookRemoveSchema.parse(req.body ?? {});
-            const acctMap = webhooksByAccount.get(auth.accountId);
-            const deleted = acctMap?.delete(input.id) ?? false;
+            const deleted = await webhookRepo.remove(auth.accountId, input.id);
             res.status(200).json({ ok: true, id: input.id, deleted });
             return;
           }
 
           case "webhook.list": {
-            const acctMap = webhooksByAccount.get(auth.accountId);
-            const items = acctMap
-              ? Array.from(acctMap.values()).map(({ id, url, events, createdAt }) => ({
-                  id,
-                  webhook_id: id,
-                  url,
-                  events,
-                  created_at: createdAt,
-                }))
-              : [];
+            const rows = await webhookRepo.listByAccount(auth.accountId);
+            const items = rows.map(({ id, url, events, createdAt }) => ({
+              id,
+              webhook_id: id,
+              url,
+              events,
+              created_at: createdAt.toISOString(),
+            }));
             res.status(200).json({ items });
             return;
           }

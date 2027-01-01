@@ -7,6 +7,7 @@ import { createPrismaApiKeyRepository } from "./middleware/auth.js";
 import { createProviderRegistry } from "./providers/index.js";
 import { OrderService } from "./services/orderService.js";
 import { OrderSyncService } from "./services/orderSyncService.js";
+import { createPrismaWebhookRepository } from "./services/webhookRepository.js";
 import { startOrderSyncWorker, type OrderSyncWorkerHandle } from "./workers/orderSyncWorker.js";
 
 async function main(): Promise<void> {
@@ -44,6 +45,7 @@ async function main(): Promise<void> {
     apiKeyPepper: config.apiKeyPepper,
     rateLimiter,
     orderService,
+    webhookRepo: createPrismaWebhookRepository(prisma),
     logger,
     trustProxy: config.trustProxy,
     healthCheck: async () => {

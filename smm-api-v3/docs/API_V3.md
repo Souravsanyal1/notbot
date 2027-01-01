@@ -20,7 +20,7 @@
 5. `Telegram Members`
 6. `YouTube Subscribers`
 
-Only active services within these categories that have at least one active provider mapping are returned by `services` and accepted by `add`.
+Only active services within these categories that have at least one active provider mapping **with valid configured credentials** are returned by `services` and `catalog`, and accepted by `add`. If no real provider is configured, `services` and `catalog` return empty results rather than advertising unavailable services.
 
 ---
 
@@ -95,13 +95,18 @@ Single order:
 Response (`200`):
 ```json
 {
+  "order": 12345,
   "charge": "2.50",
   "start_count": "1000",
   "status": "In progress",
+  "status_key": "in_progress",
   "remains": "500",
+  "delivered": "500",
   "currency": "USD"
 }
 ```
+
+Supported status values: `Pending`, `Processing`, `In progress`, `Completed`, `Partial`, `Canceled`, `Failed`, `Submission Unknown` (`status_key`: `pending`, `processing`, `in_progress`, `completed`, `partial`, `canceled`, `failed`, `submission_unknown`).
 
 Multiple orders (comma-separated, up to 100 IDs):
 ```json
@@ -211,11 +216,11 @@ Lookup a refill request by `refill` ID. Returns `{ "refill": 77, "status_key": "
 
 ### 10. `webhook.add`, `webhook.list`, `webhook.remove`
 
-- `webhook.add` (`url`, optional comma-separated `events`): registers an account webhook in memory and returns `{ id, webhook_id, url, events, secret, created_at }`.
+- `webhook.add` (`url`, optional comma-separated `events`): registers an account webhook in PostgreSQL and returns `{ id, webhook_id, url, events, secret, created_at }`.
 - `webhook.list`: returns `{ items: [...] }`.
 - `webhook.remove` (`id`): removes the webhook and returns `{ ok: true, id, deleted }`.
 
-> Note: Webhook registrations are currently stored in-memory (not persisted in PostgreSQL yet).
+> Note: Webhook registrations are persisted in PostgreSQL (`Webhook` table).
 
 ---
 

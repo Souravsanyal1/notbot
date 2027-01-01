@@ -8,6 +8,7 @@ import {
   type ProviderBalanceResult,
   type ProviderCancelResult,
   type ProviderRefillResult,
+  type ProviderServiceItem,
   type ProviderStatusResult,
 } from "./types.js";
 
@@ -122,6 +123,45 @@ export class StandardV2ProviderAdapter implements ProviderAdapter {
     }
 
     return data as T;
+  }
+
+  async getServices(): Promise<ProviderServiceItem[]> {
+    const data = await this.call<unknown>({ action: "services" });
+    if (!Array.isArray(data)) {
+      throw new ProviderError("Provider services response must be a JSON array", {
+        code: "PROVIDER_BAD_RESPONSE",
+        retryable: false,
+      });
+    }
+
+    const items: ProviderServiceItem[] = [];
+    for (const raw of data) {
+      if (!raw || typeof raw !== "object") continue;
+      const r = raw as Record<string, unknown>;
+      const serviceId = r.service;
+      if (serviceId === undefined || serviceId === null || String(serviceId).trim() === "") continue;
+      const name = typeof r.name === "string" ? r.name.trim() : "";
+      const category = typeof r.category === "string" ? r.category.trim() : "";
+      const rate = r.rate !== undefined && r.rate !== null ? String(r.rate).trim() : "";
+      const min = parseOptionalInt(r.min);
+      const max = parseOptionalInt(r.max);
+      if (!name || !category || !rate || min === null || max === null || min <= 0 || max < min) {
+        continue;
+      }
+      items.push({
+        externalServiceId: String(serviceId).trim(),
+        name,
+        category,
+        type: typeof r.type === "string" && r.type.trim() ? r.type.trim() : "Default",
+        rate,
+        min,
+        max,
+        refill: Boolean(r.refill),
+        cancel: Boolean(r.cancel),
+        dripfeed: Boolean(r.dripfeed),
+      });
+    }
+    return items;
   }
 
   async addOrder(input: ProviderAddOrderInput): Promise<ProviderAddOrderResult> {

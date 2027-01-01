@@ -17,7 +17,7 @@ const STATUS_LABELS: Record<OrderStatus, string> = {
   PARTIAL: "Partial",
   CANCELED: "Canceled",
   FAILED: "Failed",
-  SUBMISSION_UNKNOWN: "Pending",
+  SUBMISSION_UNKNOWN: "Submission Unknown",
 };
 
 const STATUS_KEYS: Record<OrderStatus, string> = {
@@ -29,7 +29,7 @@ const STATUS_KEYS: Record<OrderStatus, string> = {
   PARTIAL: "partial",
   CANCELED: "canceled",
   FAILED: "failed",
-  SUBMISSION_UNKNOWN: "pending",
+  SUBMISSION_UNKNOWN: "submission_unknown",
 };
 
 function platformFromCategorySlug(slug: string): { slug: string; name: string } {
@@ -103,6 +103,7 @@ export interface OrderStatusResponse {
   status: string;
   status_key: string;
   remains: string;
+  delivered?: string;
   currency: string;
   refund?: string;
   can_cancel?: boolean;
@@ -119,6 +120,14 @@ export interface OrderServiceDeps {
 
 export class OrderService {
   constructor(private readonly deps: OrderServiceDeps) {}
+
+  private hasConfiguredProvider(
+    mappings: Array<{ isActive: boolean; provider: Parameters<ProviderRegistry["getAdapterForProvider"]>[0] }>,
+  ): boolean {
+    return mappings.some(
+      (m) => m.isActive && m.provider.isActive && this.deps.providerRegistry.getAdapterForProvider(m.provider) !== null,
+    );
+  }
 
   async listServices(serviceIds?: number[]): Promise<ServiceListItem[]> {
     const services = await this.deps.prisma.service.findMany({
@@ -138,11 +147,22 @@ export class OrderService {
       },
       include: {
         category: { select: { name: true, slug: true, sortOrder: true } },
+        mappings: {
+          where: {
+            isActive: true,
+            provider: { isActive: true },
+          },
+          include: { provider: true },
+        },
       },
       orderBy: [{ category: { sortOrder: "asc" } }, { id: "asc" }],
     });
 
-    return services.map((s) => ({
+    const configuredServices = services.filter((s) =>
+      !s.mappings || this.hasConfiguredProvider(s.mappings),
+    );
+
+    return configuredServices.map((s) => ({
       service: s.id,
       name: s.name,
       type: s.type,
@@ -202,16 +222,20 @@ export class OrderService {
       },
     };
 
-    const [total, services, latest] = await Promise.all([
-      this.deps.prisma.service.count({ where }),
+    const [services, latest] = await Promise.all([
       this.deps.prisma.service.findMany({
         where,
         include: {
           category: { select: { name: true, slug: true, sortOrder: true } },
+          mappings: {
+            where: {
+              isActive: true,
+              provider: { isActive: true },
+            },
+            include: { provider: true },
+          },
         },
         orderBy: [{ category: { sortOrder: "asc" } }, { id: "asc" }],
-        skip: (page - 1) * limit,
-        take: limit,
       }),
       this.deps.prisma.service.findFirst({
         where,
@@ -220,13 +244,18 @@ export class OrderService {
       }),
     ]);
 
+    const configuredServices = services.filter((s) =>
+      !s.mappings || this.hasConfiguredProvider(s.mappings),
+    );
+    const total = configuredServices.length;
     const totalPages = Math.max(1, Math.ceil(total / limit));
+    const pageItems = configuredServices.slice((page - 1) * limit, page * limit);
     return {
       catalog_updated_at: (latest?.updatedAt ?? new Date(0)).toISOString(),
       total,
       page,
       total_pages: totalPages,
-      items: services.map((s) => ({
+      items: pageItems.map((s) => ({
         service: String(s.id),
         name: s.name,
         name_language: "en",
@@ -547,7 +576,7 @@ export class OrderService {
     if (ambiguousFailure) {
       const response = {
         order: orderId,
-        status_key: "pending",
+        status_key: "submission_unknown",
         charge: formatMicroUsd(chargeMicro, 2),
       };
       if (params.requestId) {
@@ -691,13 +720,17 @@ export class OrderService {
       Boolean(order.service?.supportsRefill) &&
       (order.status === OrderStatus.COMPLETED || order.status === OrderStatus.PARTIAL);
 
+    const remains = order.remains ?? order.quantity;
+    const delivered = Math.max(0, order.quantity - remains);
+
     return {
       order: order.id,
       charge: formatMicroUsd(order.chargeMicro, 2),
       start_count: String(order.startCount ?? 0),
       status: STATUS_LABELS[order.status] ?? "Pending",
       status_key: STATUS_KEYS[order.status] ?? "pending",
-      remains: String(order.remains ?? order.quantity),
+      remains: String(remains),
+      delivered: String(delivered),
       currency: order.account.currency,
       refund: order.refundedMicro > 0n ? formatMicroUsd(order.refundedMicro, 2) : undefined,
       can_cancel: canCancel,
