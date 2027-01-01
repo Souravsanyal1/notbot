@@ -91,12 +91,6 @@ const EDITABLE: (keyof Settings)[] = [
   "bkash_password",
   "admin_api_balance_micro",
   "api_balance_enforce",
-  "mining_enabled",
-  "mining_rate_per_hour",
-  "mining_cycle_hours",
-  "eforce_per_usd",
-  "min_mining_withdraw",
-  "mining_withdraw_auto",
   "sync_enabled",
   "sync_every_hours",
   "auto_enable_new",
@@ -157,49 +151,6 @@ admin.post("/api-balance", async (c) => {
     apiBalancePool: fresh.admin_api_balance_micro,
     apiBalanceEnforce: !!fresh.api_balance_enforce,
   });
-});
-
-admin.get("/mining", async (c) => {
-  const { results } = await c.env.DB.prepare(
-    `SELECT w.id, w.user_id, w.amount_eforce, w.amount_usd, w.status, w.note, w.created_at, w.processed_at,
-       u.first_name, u.username
-     FROM mining_withdrawals w LEFT JOIN users u ON u.id = w.user_id
-     ORDER BY w.id DESC LIMIT 50`,
-  ).all();
-  return c.json({ items: results });
-});
-
-admin.post("/mining/:id/approve", async (c) => {
-  const id = Number(c.req.param("id"));
-  const w = await c.env.DB.prepare("SELECT * FROM mining_withdrawals WHERE id = ?1")
-    .bind(id)
-    .first<{ id: number; user_id: number; amount_usd: number; status: string }>();
-  if (!w) return err(c, 404, "NOT_FOUND");
-  if (w.status !== "pending") return err(c, 400, "ALREADY_PROCESSED");
-  const now = Math.floor(Date.now() / 1000);
-  await c.env.DB.batch([
-    c.env.DB.prepare("UPDATE mining_withdrawals SET status = 'approved', processed_at = ?2 WHERE id = ?1 AND status = 'pending'").bind(id, now),
-    c.env.DB.prepare(
-      "INSERT INTO ledger (user_id, delta, kind, ref, note, created_at) SELECT ?1, ?2, 'admin', ?3, 'EFORCE mining withdraw', ?4 WHERE changes() = 1",
-    ).bind(w.user_id, w.amount_usd, id, now),
-    c.env.DB.prepare("UPDATE users SET balance = balance + ?2 WHERE id = ?1 AND changes() = 1").bind(w.user_id, w.amount_usd),
-  ]);
-  return c.json({ ok: true });
-});
-
-admin.post("/mining/:id/reject", async (c) => {
-  const id = Number(c.req.param("id"));
-  const w = await c.env.DB.prepare("SELECT * FROM mining_withdrawals WHERE id = ?1")
-    .bind(id)
-    .first<{ id: number; user_id: number; amount_eforce: number; status: string }>();
-  if (!w) return err(c, 404, "NOT_FOUND");
-  if (w.status !== "pending") return err(c, 400, "ALREADY_PROCESSED");
-  const now = Math.floor(Date.now() / 1000);
-  await c.env.DB.batch([
-    c.env.DB.prepare("UPDATE mining_withdrawals SET status = 'rejected', processed_at = ?2 WHERE id = ?1 AND status = 'pending'").bind(id, now),
-    c.env.DB.prepare("UPDATE users SET mining_balance = ROUND(mining_balance + ?2, 4) WHERE id = ?1 AND changes() = 1").bind(w.user_id, w.amount_eforce),
-  ]);
-  return c.json({ ok: true });
 });
 
 admin.put("/settings", async (c) => {

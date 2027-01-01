@@ -57,6 +57,16 @@ export function createApp(deps: CreateAppDeps): Express {
     next();
   });
 
+  // Root info endpoint (friendly 200 OK instead of 404 when visited in browser or health probes)
+  app.get("/", (_req: Request, res: Response) => {
+    res.status(200).json({
+      status: "ok",
+      service: "smm-reseller-api-v3",
+      endpoint: "/api/v3",
+      health: "/health",
+    });
+  });
+
   // Liveness / readiness endpoint for container orchestration (API-only, no UI)
   app.get("/health", async (_req: Request, res: Response) => {
     if (!deps.healthCheck) {
@@ -70,15 +80,15 @@ export function createApp(deps: CreateAppDeps): Express {
 
   const authMiddleware = createApiKeyAuthMiddleware(deps.apiKeyRepo, deps.apiKeyPepper);
   const rateLimitMiddleware = createAccountRateLimitMiddleware(deps.rateLimiter);
+  const apiV3Router = createApiV3Router({
+    orderService: deps.orderService,
+    authMiddleware,
+    rateLimitMiddleware,
+  });
 
-  app.use(
-    "/api/v3",
-    createApiV3Router({
-      orderService: deps.orderService,
-      authMiddleware,
-      rateLimitMiddleware,
-    }),
-  );
+  // Serve the API on /api/v3 (canonical) as well as POST / (in case a client omits /api/v3)
+  app.use("/api/v3", apiV3Router);
+  app.use("/", apiV3Router);
 
   app.use((_req: Request, res: Response) => {
     res.status(404).json(new ApiError("Endpoint not found", "INVALID_REQUEST", 404).toJSON());

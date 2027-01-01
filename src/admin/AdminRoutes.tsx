@@ -51,7 +51,6 @@ export function AdminRoutes({ parts, query }: { parts: string[]; query: URLSearc
   if (a === "changes") return <AdminChanges />;
   if (a === "payments") return <AdminPayments />;
   if (a === "bkash") return <AdminBkash />;
-  if (a === "mining") return <AdminMining />;
   if (a === "users") return <AdminUsers />;
   if (a === "referrals") return <AdminReferrals />;
   if (a === "orders") return <AdminOrders />;
@@ -311,7 +310,6 @@ const MANAGE: [string, IconName, string, string][] = [
   ["Price changes", "chart", "var(--sky)", "/admin/changes"],
   ["Payments", "wallet", "var(--lime)", "/admin/payments"],
   ["bKash (BDT ৳)", "wallet", "var(--pink)", "/admin/bkash"],
-  ["EFORCE Mining", "spark", "var(--lime)", "/admin/mining"],
   ["Users", "users", "var(--pink)", "/admin/users"],
   ["Referrals", "star", "var(--cream)", "/admin/referrals"],
   ["All orders", "list", "var(--sky)", "/admin/orders"],
@@ -374,86 +372,6 @@ function ApiBalancePoolCard({ pool, enforce, onChange }: { pool: number; enforce
         <button type="button" class="btn primary sm inline press" disabled={busy || !amt.trim()} onClick={() => update("set")}>Set</button>
       </div>
     </div>
-  );
-}
-
-function AdminMining() {
-  const res = useAsync(() => api<{ items: { id: number; user_id: number; amount_eforce: number; amount_usd: number; status: string; created_at: number; first_name?: string; username?: string }[] }>("/admin/mining"), []);
-  const settings = useAsync(() => api<Record<string, number>>("/admin/settings"), []);
-  const [busyId, setBusyId] = useState<number | null>(null);
-
-  const act = async (id: number, action: "approve" | "reject") => {
-    setBusyId(id);
-    try {
-      await api(`/admin/mining/${id}/${action}`, { method: "POST", body: {} });
-      toast(action === "approve" ? "Approved & credited" : "Rejected & refunded", "ok");
-      res.reload();
-    } catch (e) {
-      fail(e);
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const toggle = async (key: string, val: number) => {
-    try {
-      await api("/admin/settings", { method: "PUT", body: { [key]: val } });
-      toast("Saved", "ok");
-      settings.reload();
-    } catch (e) {
-      fail(e);
-    }
-  };
-
-  return (
-    <Page back="/admin" title="EFORCE Mining" sub="Withdrawals & settings">
-      <Section header="Settings">
-        <List>
-          <Row
-            title="Mining enabled"
-            meta="Show EFORCE mining card on Home"
-            control={<Switch on={!!settings.data?.mining_enabled} onChange={(v) => toggle("mining_enabled", v ? 1 : 0)} label="Mining enabled" />}
-          />
-          <Row
-            title="Auto-approve withdrawals"
-            meta="Credit wallet instantly when users withdraw"
-            control={<Switch on={!!settings.data?.mining_withdraw_auto} onChange={(v) => toggle("mining_withdraw_auto", v ? 1 : 0)} label="Auto approve" />}
-          />
-          <Row title="Rate per hour" value={`${settings.data?.mining_rate_per_hour ?? 10} EFORCE/hr`} />
-          <Row title="Cycle length" value={`${settings.data?.mining_cycle_hours ?? 4} hours`} />
-          <Row title="Conversion" value={`${settings.data?.eforce_per_usd ?? 1000} EFORCE = $1`} />
-          <Row title="Min withdraw" value={`${settings.data?.min_mining_withdraw ?? 50} EFORCE`} />
-        </List>
-      </Section>
-
-      <Section header="Withdrawals">
-        <Loader res={res} skeleton={<SkeletonList rows={3} />}>
-          {(data) =>
-            !data.items.length ? (
-              <div class="card"><EmptyState compact art="wallet" title="No withdrawals yet" body="EFORCE mining withdrawals will appear here." /></div>
-            ) : (
-              <List>
-                {data.items.map((w) => (
-                  <Row
-                    key={w.id}
-                    title={`${w.amount_eforce} EFORCE · ${money(w.amount_usd)}`}
-                    meta={`${w.first_name ?? "User"} (${w.user_id}) · ${dateTime(w.created_at)} · ${w.status}`}
-                    control={
-                      w.status === "pending" ? (
-                        <div style="display:flex;gap:6px">
-                          <Chip tint onClick={() => busyId === null && act(w.id, "approve")}>Approve</Chip>
-                          <Chip onClick={() => busyId === null && act(w.id, "reject")}>Reject</Chip>
-                        </div>
-                      ) : undefined
-                    }
-                  />
-                ))}
-              </List>
-            )
-          }
-        </Loader>
-      </Section>
-    </Page>
   );
 }
 

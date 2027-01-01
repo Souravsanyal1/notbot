@@ -20,6 +20,9 @@ export function npBaseUrl(env?: Pick<Env, "NOTPANEL_API_URL">, s?: Pick<Settings
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new NotPanelError("API URL must use http or https", "INVALID_CONFIG", false, 0);
   }
+  if (!parsed.pathname || parsed.pathname === "/") {
+    parsed.pathname = "/api/v3";
+  }
   return parsed.toString().replace(/\/+$/, "");
 }
 

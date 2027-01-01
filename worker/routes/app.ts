@@ -30,9 +30,6 @@ export interface UserRow {
   channel_ok: number;
   channel_checked_at: number | null;
   home_at: number | null;
-  mining_balance: number;
-  mining_started_at: number | null;
-  mining_total_earned: number;
 }
 
 type Vars = { tgUser: TgUser; user: UserRow; settings: Settings; lang: Lang; startParam: string | null };
@@ -153,14 +150,6 @@ async function meView(c: C, background?: (p: Promise<unknown>) => void): Promise
     maxTopupBdt: s.max_topup_bdt,
     bkashMode: s.bkash_mode === "checkout" && bkashConfigured(s) ? "checkout" : "trx",
     bkashNumber: s.bkash_number || null,
-    miningEnabled: !!s.mining_enabled,
-    miningBalance: Number(u.mining_balance ?? 0),
-    miningStartedAt: u.mining_started_at ?? null,
-    miningRatePerHour: s.mining_rate_per_hour,
-    miningCycleHours: s.mining_cycle_hours,
-    eforcePerUsd: s.eforce_per_usd,
-    minMiningWithdraw: s.min_mining_withdraw,
-    miningWithdrawAuto: !!s.mining_withdraw_auto,
     supportUsername: s.support_username || null,
     channelUrl: s.channel_url || null,
     channelRequired: await channelGateRequired(c.env, s, u, { background }),
@@ -511,137 +500,5 @@ app.post("/wallet/bkash/create", async (c) => {
     amountBdt: roundedBdt,
     amountUsd,
     trxId,
-  });
-});
-
-// ---- EFORCE Mining & Withdraw ----
-
-function miningClaimable(startedAt: number | null, ratePerHour: number, cycleHours: number, nowSec: number): number {
-  if (!startedAt || startedAt <= 0 || ratePerHour <= 0 || cycleHours <= 0) return 0;
-  const elapsedHours = Math.max(0, Math.min((nowSec - startedAt) / 3600, cycleHours));
-  return Math.round(elapsedHours * ratePerHour * 10_000) / 10_000;
-}
-
-app.get("/mining", async (c) => {
-  const u = c.get("user");
-  const s = c.get("settings");
-  const now = Math.floor(Date.now() / 1000);
-  const { results } = await c.env.DB.prepare(
-    `SELECT id, amount_eforce, amount_usd, status, note, created_at, processed_at
-     FROM mining_withdrawals WHERE user_id = ?1 ORDER BY id DESC LIMIT 20`,
-  )
-    .bind(u.id)
-    .all();
-  return c.json({
-    enabled: !!s.mining_enabled,
-    balance: Number(u.mining_balance ?? 0),
-    totalEarned: Number(u.mining_total_earned ?? 0),
-    startedAt: u.mining_started_at ?? null,
-    ratePerHour: s.mining_rate_per_hour,
-    cycleHours: s.mining_cycle_hours,
-    eforcePerUsd: s.eforce_per_usd,
-    minWithdraw: s.min_mining_withdraw,
-    autoApprove: !!s.mining_withdraw_auto,
-    claimable: miningClaimable(u.mining_started_at ?? null, s.mining_rate_per_hour, s.mining_cycle_hours, now),
-    now,
-    withdrawals: results,
-  });
-});
-
-app.post("/mining/start", async (c) => {
-  const s = c.get("settings");
-  if (!s.mining_enabled) return err(c, 400, "MINING_DISABLED", { message: "EFORCE mining is currently paused." });
-  const u = c.get("user");
-  const now = Math.floor(Date.now() / 1000);
-  const res = await c.env.DB.prepare(
-    "UPDATE users SET mining_started_at = ?2 WHERE id = ?1 AND mining_started_at IS NULL",
-  )
-    .bind(u.id, now)
-    .run();
-  const startedAt = res.meta.changes ? now : u.mining_started_at;
-  return c.json({
-    ok: true,
-    startedAt,
-    ratePerHour: s.mining_rate_per_hour,
-    cycleHours: s.mining_cycle_hours,
-    now,
-  });
-});
-
-app.post("/mining/claim", async (c) => {
-  const s = c.get("settings");
-  const u = c.get("user");
-  const now = Math.floor(Date.now() / 1000);
-  if (!u.mining_started_at) return err(c, 400, "NOT_MINING", { message: "Start mining first." });
-  const earned = miningClaimable(u.mining_started_at, s.mining_rate_per_hour, s.mining_cycle_hours, now);
-  if (earned <= 0) return err(c, 400, "NOTHING_TO_CLAIM", { message: "Nothing to claim yet." });
-  const [upd] = await c.env.DB.batch([
-    c.env.DB.prepare(
-      `UPDATE users SET mining_balance = ROUND(mining_balance + ?2, 4),
-         mining_total_earned = ROUND(mining_total_earned + ?2, 4),
-         mining_started_at = NULL
-       WHERE id = ?1 AND mining_started_at = ?3`,
-    ).bind(u.id, earned, u.mining_started_at),
-  ]);
-  if (!upd.meta.changes) return err(c, 409, "ALREADY_CLAIMED", { message: "Already claimed. Please refresh." });
-  const fresh = await c.env.DB.prepare("SELECT mining_balance, mining_total_earned FROM users WHERE id = ?1")
-    .bind(u.id)
-    .first<{ mining_balance: number; mining_total_earned: number }>();
-  return c.json({
-    ok: true,
-    earned,
-    balance: Number(fresh?.mining_balance ?? 0),
-    totalEarned: Number(fresh?.mining_total_earned ?? 0),
-    startedAt: null,
-  });
-});
-
-app.post("/mining/withdraw", async (c) => {
-  const s = c.get("settings");
-  const u = c.get("user");
-  const b = await readBody<{ amount?: unknown }>(c);
-  if (!b) return err(c, 400, "INVALID_BODY");
-  const amount = Math.round(Number(b.amount) * 10_000) / 10_000;
-  if (!Number.isFinite(amount) || amount < s.min_mining_withdraw) {
-    return err(c, 400, "INVALID_AMOUNT", { message: `Minimum withdraw is ${s.min_mining_withdraw} EFORCE.` });
-  }
-  const rate = Math.max(1, s.eforce_per_usd);
-  const amountUsd = Math.floor((amount / rate) * 1_000_000);
-  if (amountUsd <= 0) return err(c, 400, "INVALID_AMOUNT", { message: "Amount is too small." });
-  const now = Math.floor(Date.now() / 1000);
-  const auto = !!s.mining_withdraw_auto;
-
-  const stmts = [
-    c.env.DB.prepare(
-      "UPDATE users SET mining_balance = ROUND(mining_balance - ?2, 4) WHERE id = ?1 AND mining_balance >= ?2",
-    ).bind(u.id, amount),
-    c.env.DB.prepare(
-      `INSERT INTO mining_withdrawals (user_id, amount_eforce, amount_usd, status, note, created_at, processed_at)
-       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE changes() = 1`,
-    ).bind(u.id, amount, amountUsd, auto ? "approved" : "pending", auto ? "auto-credited" : null, now, auto ? now : null),
-  ];
-  if (auto) {
-    stmts.push(
-      c.env.DB.prepare(
-        `INSERT INTO ledger (user_id, delta, kind, ref, note, created_at)
-         SELECT ?1, ?2, 'admin', last_insert_rowid(), 'EFORCE mining withdraw', ?3 WHERE changes() = 1`,
-      ).bind(u.id, amountUsd, now),
-      c.env.DB.prepare(
-        "UPDATE users SET balance = balance + ?2 WHERE id = ?1 AND changes() = 1",
-      ).bind(u.id, amountUsd),
-    );
-  }
-  const [debit] = await c.env.DB.batch(stmts);
-  if (!debit.meta.changes) return err(c, 400, "INSUFFICIENT_MINING", { message: "Not enough EFORCE balance." });
-  const fresh = await c.env.DB.prepare("SELECT balance, mining_balance FROM users WHERE id = ?1")
-    .bind(u.id)
-    .first<{ balance: number; mining_balance: number }>();
-  return c.json({
-    ok: true,
-    status: auto ? "approved" : "pending",
-    amountEforce: amount,
-    amountUsd,
-    balance: Number(fresh?.balance ?? 0),
-    miningBalance: Number(fresh?.mining_balance ?? 0),
   });
 });
