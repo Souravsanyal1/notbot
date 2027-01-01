@@ -65,6 +65,16 @@ export const DEFAULTS = {
   claim_expires: 0,
   np_api_key: "", // smm-api-v3 API key saved via setup/admin (env NOTPANEL_API_KEY is the fallback)
   np_api_url: "", // smm-api-v3 endpoint URL saved via admin (env NOTPANEL_API_URL is the fallback)
+  // ---- Admin API Balance Pool ----
+  admin_api_balance_micro: 0, // internal API balance pool (micro-USD), deducted on every order
+  api_balance_enforce: 0, // 1 = block orders when admin_api_balance_micro < order API cost
+  // ---- EFORCE Mining ----
+  mining_enabled: 1,
+  mining_rate_per_hour: 10, // EFORCE mined per hour
+  mining_cycle_hours: 4, // max session duration before claim
+  eforce_per_usd: 1000, // 1000 EFORCE = $1 USD
+  min_mining_withdraw: 50, // minimum EFORCE to withdraw
+  mining_withdraw_auto: 1, // 1 = instant auto-credit to wallet balance, 0 = admin approval
   logo_ver: 0, // > 0: a logo exists (value busts caches); negative: removed
   banner_ver: 0,
   setup_done: 0,

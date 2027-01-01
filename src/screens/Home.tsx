@@ -13,7 +13,7 @@ import { enc, navigate } from "../router";
 import { meStore } from "../store";
 import { haptic } from "../tg";
 import { brandStore } from "../theme";
-import { BrandMark, Chip, EmptyState, ErrorState, List, Num, PlatformLogo, Row, Screen, SearchField, Section, SkeletonGrid, SkeletonList, useAsync } from "../ui";
+import { BrandMark, Chip, EmptyState, ErrorState, List, Num, PlatformLogo, Row, Screen, SearchField, Section, SkeletonGrid, SkeletonList, errText, toast, useAsync } from "../ui";
 import { ServiceRows } from "./Services";
 
 /**
@@ -49,6 +49,136 @@ type Found = { term: string; items: ServiceItem[] } | { term: string; error: unk
 
 /** Search runs for 2+ characters, or for any all-digit query (service IDs). */
 const isQuery = (term: string) => term.length >= 2 || /^\d+$/.test(term);
+
+/** EFORCE mining card shown on Home. Ticks live while a mining session is active. */
+function MiningCard() {
+  const me = meStore.use()!;
+  const [startedAt, setStartedAt] = useState<number | null>(me.miningStartedAt);
+  const [minedBal, setMinedBal] = useState<number>(me.miningBalance);
+  const [nowSec, setNowSec] = useState<number>(() => Math.floor(Date.now() / 1000));
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setStartedAt(me.miningStartedAt);
+    setMinedBal(me.miningBalance);
+  }, [me.miningStartedAt, me.miningBalance]);
+
+  useEffect(() => {
+    if (!startedAt) return;
+    const id = setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
+    return () => clearInterval(id);
+  }, [startedAt]);
+
+  if (!me.miningEnabled) return null;
+
+  const rate = me.miningRatePerHour;
+  const cycle = Math.max(0.1, me.miningCycleHours);
+  const elapsedHours = startedAt ? Math.max(0, Math.min((nowSec - startedAt) / 3600, cycle)) : 0;
+  const claimable = startedAt ? Math.round(elapsedHours * rate * 10_000) / 10_000 : 0;
+  const pct = startedAt ? Math.min(100, (elapsedHours / cycle) * 100) : 0;
+  const cycleFull = startedAt ? elapsedHours >= cycle : false;
+
+  const remainingSec = startedAt ? Math.max(0, Math.floor(cycle * 3600 - (nowSec - startedAt))) : 0;
+  const remH = Math.floor(remainingSec / 3600);
+  const remM = Math.floor((remainingSec % 3600) / 60);
+  const remS = remainingSec % 60;
+  const timer = `${String(remH).padStart(2, "0")}:${String(remM).padStart(2, "0")}:${String(remS).padStart(2, "0")}`;
+
+  const onStart = async () => {
+    if (busy) return;
+    setBusy(true);
+    haptic.press();
+    try {
+      const r = await api<{ startedAt: number }>("/mining/start", { method: "POST", body: {} });
+      setStartedAt(r.startedAt);
+      setNowSec(Math.floor(Date.now() / 1000));
+      haptic.success();
+      void refreshMe();
+    } catch (e) {
+      haptic.error();
+      toast(e instanceof ApiError && typeof e.details?.message === "string" ? e.details.message : errText(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onClaim = async () => {
+    if (busy) return;
+    setBusy(true);
+    haptic.press();
+    try {
+      const r = await api<{ earned: number; balance: number }>("/mining/claim", { method: "POST", body: {} });
+      setMinedBal(r.balance);
+      setStartedAt(null);
+      haptic.success();
+      toast(`+${r.earned.toFixed(4)} EFORCE claimed!`, "ok");
+      void refreshMe();
+    } catch (e) {
+      haptic.error();
+      toast(e instanceof ApiError && typeof e.details?.message === "string" ? e.details.message : errText(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section class="card pad" style="margin-top:12px;background:linear-gradient(135deg,rgba(36,87,255,.14),rgba(16,185,129,.12));border:1px solid rgba(36,87,255,.22)">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0">
+          <span class="tile" style="background:linear-gradient(135deg,#2457ff,#0ea5e9);color:#fff;font-weight:800;font-size:13px">EF</span>
+          <div style="min-width:0">
+            <div style="font-weight:700;font-size:15px">EFORCE Mining</div>
+            <div style="font-size:12px;opacity:.72">
+              {rate} EFORCE/hr · {cycle}h cycle
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          class="btn soft sm inline press"
+          onClick={() => (haptic.tap(), navigate("/wallet", { replace: true }))}
+        >
+          Withdraw
+        </button>
+      </div>
+
+      <div style="display:flex;align-items:baseline;justify-content:space-between;margin-top:12px;gap:8px">
+        <div>
+          <div style="font-size:11px;opacity:.68;text-transform:uppercase;letter-spacing:.04em">Mining balance</div>
+          <div style="font-size:22px;font-weight:800;font-variant-numeric:tabular-nums">
+            {minedBal.toFixed(2)} <span style="font-size:13px;font-weight:700;opacity:.75">EFORCE</span>
+          </div>
+        </div>
+        {startedAt ? (
+          <div style="text-align:right">
+            <div style="font-size:11px;opacity:.68">{cycleFull ? "Cycle full" : `Ends in ${timer}`}</div>
+            <div style="font-size:15px;font-weight:700;color:#10b981;font-variant-numeric:tabular-nums">
+              +{claimable.toFixed(4)}
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      {startedAt ? (
+        <div style="height:6px;border-radius:999px;background:rgba(128,128,128,.2);overflow:hidden;margin-top:10px">
+          <div style={`height:100%;width:${pct.toFixed(1)}%;background:linear-gradient(90deg,#2457ff,#10b981);transition:width .5s linear`} />
+        </div>
+      ) : null}
+
+      <div style="margin-top:12px;display:flex;gap:8px">
+        {!startedAt ? (
+          <button type="button" class="btn primary press" style="width:100%" disabled={busy} onClick={onStart}>
+            {busy ? "Starting…" : "Start Mining EFORCE"}
+          </button>
+        ) : (
+          <button type="button" class="btn primary press" style="width:100%" disabled={busy || claimable <= 0} onClick={onClaim}>
+            {busy ? "Claiming…" : `Claim ${claimable.toFixed(4)} EFORCE`}
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
 
 /** Tells the server once per app session that the user reached Home (completes a pending referral). */
 let homeReported = false;
@@ -134,6 +264,8 @@ export function Home() {
       </section>
 
       <SearchField value={q} onInput={setQ} placeholder={t("home.search")} />
+
+      {!searching ? <MiningCard /> : null}
 
       {searching ? (
         !found ? (

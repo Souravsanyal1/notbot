@@ -4,7 +4,7 @@ import { botText } from "./i18n";
 import { amountText, linkText } from "./botMessages";
 import { NotPanelError, npCall, usdToMicro, type NpAddResult, type NpStatus } from "./notpanel";
 import { normalizeLink, orderCharge } from "./pricing";
-import { getSettings } from "./settings";
+import { getSettings, bustSettings } from "./settings";
 import { tg, webAppButton } from "./telegram";
 import type { ServiceDetail } from "../shared/types";
 
@@ -22,6 +22,7 @@ export interface OrderRow {
   drip_minutes: number | null;
   charge: number;
   cost: number | null;
+  api_deducted?: number;
   status: OrderStatus;
   start_count: number | null;
   remains: number | null;
@@ -159,14 +160,20 @@ export async function placeOrder(
   assertOrdersAllowed(env);
   // svc.rate is the sell price per 1,000 in micro-USD; the charge is micro-USD (users see it as Stars)
   const charge = orderCharge(svc.rate, quantity, svc.quantityMode);
-  const starsPerUsd = (await getSettings(env)).stars_per_usd;
+  const apiCost = svc.cost > 0 ? orderCharge(svc.cost, quantity, svc.quantityMode) : charge;
+  const s = await getSettings(env, { fresh: true });
+  const starsPerUsd = s.stars_per_usd;
+  if (s.api_balance_enforce && s.admin_api_balance_micro < apiCost) {
+    console.error("Admin API balance pool insufficient", { have: s.admin_api_balance_micro, need: apiCost });
+    throw new OrderError("SERVICE_UNAVAILABLE");
+  }
   const now = Math.floor(Date.now() / 1000);
   const [debit, insert] = await env.DB.batch([
     env.DB.prepare("UPDATE users SET balance = balance - ?1 WHERE id = ?2 AND balance >= ?1 AND banned = 0").bind(charge, userId),
     env.DB.prepare(
       `INSERT INTO orders (user_id, service_id, service_name, platform, category, link, quantity, fields, drip_minutes, charge,
-         rate, status, created_at, updated_at, checked_at)
-       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?12, 'submitting', ?11, ?11, ?11 WHERE changes() = 1 RETURNING id`,
+         api_deducted, rate, status, created_at, updated_at, checked_at)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?13, ?12, 'submitting', ?11, ?11, ?11 WHERE changes() = 1 RETURNING id`,
     ).bind(
       userId,
       svc.id,
@@ -180,11 +187,18 @@ export async function placeOrder(
       charge,
       now,
       starsPerUsd,
+      apiCost,
     ),
     env.DB.prepare(
       "INSERT INTO ledger (user_id, delta, kind, ref, created_at) SELECT ?1, ?2, 'order', last_insert_rowid(), ?3 WHERE changes() = 1",
     ).bind(userId, -charge, now),
+    env.DB.prepare(
+      `INSERT INTO settings (key, value)
+       SELECT 'admin_api_balance_micro', CAST(MAX(0, 0 - ?1) AS TEXT) WHERE changes() = 1
+       ON CONFLICT(key) DO UPDATE SET value = CAST(MAX(0, CAST(value AS INTEGER) - ?1) AS TEXT)`,
+    ).bind(apiCost),
   ]);
+  bustSettings();
   if (!debit.meta.changes) throw new OrderError("INSUFFICIENT_FUNDS", { charge });
   const id = (insert.results[0] as { id: number }).id;
 
@@ -237,7 +251,7 @@ export async function getOrderRow(env: Env, id: number): Promise<OrderRow | null
   return env.DB.prepare("SELECT * FROM orders WHERE id = ?1").bind(id).first<OrderRow>();
 }
 
-/** Marks an order as failed and refunds the full charge (once). */
+/** Marks an order as failed and refunds the full charge (and admin API pool deduction) once. */
 async function failOrder(env: Env, id: number, code: string): Promise<void> {
   const now = Math.floor(Date.now() / 1000);
   await env.DB.batch([
@@ -245,7 +259,13 @@ async function failOrder(env: Env, id: number, code: string): Promise<void> {
       "UPDATE orders SET status = 'failed', error = ?2, refund = charge, refunded = 1, updated_at = ?3 WHERE id = ?1 AND refunded = 0",
     ).bind(id, code, now),
     ...creditRefundStmts(env, id, now),
+    env.DB.prepare(
+      `INSERT INTO settings (key, value)
+       SELECT 'admin_api_balance_micro', CAST(api_deducted AS TEXT) FROM orders WHERE id = ?1 AND changes() = 1 AND api_deducted > 0
+       ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + excluded.value AS TEXT)`,
+    ).bind(id),
   ]);
+  bustSettings();
 }
 
 /** Credits orders.refund to the user — only runs if the immediately preceding UPDATE changed the row. */

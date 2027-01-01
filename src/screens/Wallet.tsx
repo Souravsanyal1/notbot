@@ -7,6 +7,7 @@ import { amount as amountText, balance as balanceText, dateTime, isoIds, stars, 
 import { t } from "../i18n";
 import { Icon, StarIcon, type IconName } from "../icons";
 import { useCountUp } from "../motion";
+import { refreshMe } from "../me";
 import { navigate } from "../router";
 import { meStore } from "../store";
 import { haptic } from "../tg";
@@ -95,6 +96,153 @@ function BalanceCard({ balance: micro }: { balance: number }) {
   );
 }
 
+interface MiningWithdrawal {
+  id: number;
+  amount_eforce: number;
+  amount_usd: number;
+  status: "pending" | "approved" | "rejected";
+  note: string | null;
+  created_at: number;
+}
+
+interface MiningInfo {
+  enabled: boolean;
+  balance: number;
+  totalEarned: number;
+  startedAt: number | null;
+  ratePerHour: number;
+  cycleHours: number;
+  eforcePerUsd: number;
+  minWithdraw: number;
+  autoApprove: boolean;
+  withdrawals: MiningWithdrawal[];
+}
+
+function MiningWithdrawSection({ onDone }: { onDone: () => void }) {
+  const me = meStore.use()!;
+  const info = useAsync(() => api<MiningInfo>("/mining"), []);
+  const [rawAmt, setRawAmt] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const bal = info.data?.balance ?? me.miningBalance;
+  const minW = info.data?.minWithdraw ?? me.minMiningWithdraw;
+  const rate = Math.max(1, info.data?.eforcePerUsd ?? me.eforcePerUsd);
+  const auto = info.data?.autoApprove ?? me.miningWithdrawAuto;
+  const parsed = Number(rawAmt);
+  const estUsdMicro = Number.isFinite(parsed) && parsed > 0 ? Math.floor((parsed / rate) * 1_000_000) : 0;
+
+  const submit = async () => {
+    if (busy) return;
+    if (!Number.isFinite(parsed) || parsed < minW) {
+      haptic.error();
+      toast(`Minimum withdraw is ${minW} EFORCE`, "error");
+      return;
+    }
+    if (parsed > bal) {
+      haptic.error();
+      toast("Not enough EFORCE balance", "error");
+      return;
+    }
+    setBusy(true);
+    haptic.press();
+    try {
+      const r = await api<{ status: string; amountEforce: number; amountUsd: number }>("/mining/withdraw", {
+        method: "POST",
+        body: { amount: parsed },
+      });
+      setRawAmt("");
+      haptic.success();
+      toast(
+        r.status === "approved"
+          ? `Withdrew ${r.amountEforce} EFORCE to your wallet!`
+          : `Withdraw request #${r.amountEforce} EFORCE submitted (pending approval).`,
+        "ok",
+      );
+      info.reload();
+      void refreshMe();
+      onDone();
+    } catch (e) {
+      haptic.error();
+      toast(errText(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!me.miningEnabled && bal <= 0 && !(info.data?.withdrawals?.length)) return null;
+
+  return (
+    <Section header="EFORCE Mining Withdraw">
+      <div class="card pad">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <div>
+            <div style="font-size:12px;opacity:.7">Available EFORCE</div>
+            <div style="font-size:22px;font-weight:800;font-variant-numeric:tabular-nums">
+              {bal.toFixed(2)} <span style="font-size:13px;font-weight:700;opacity:.75">EFORCE</span>
+            </div>
+          </div>
+          <div style="text-align:right;font-size:12px;opacity:.75">
+            <div>{rate} EFORCE = $1</div>
+            <div>Min: {minW} EFORCE</div>
+          </div>
+        </div>
+
+        <div style="display:flex;gap:8px;margin-top:12px;align-items:center">
+          <input
+            type="number"
+            inputMode="decimal"
+            min={minW}
+            step="any"
+            placeholder={`Amount (min ${minW})`}
+            value={rawAmt}
+            onInput={(e) => setRawAmt((e.currentTarget as HTMLInputElement).value)}
+            style="flex:1;min-width:0;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--bg2);color:var(--fg);font-size:15px"
+          />
+          <button
+            type="button"
+            class="btn soft sm inline press"
+            onClick={() => (haptic.tap(), setRawAmt(String(Math.floor(bal * 10000) / 10000)))}
+          >
+            MAX
+          </button>
+        </div>
+
+        {estUsdMicro > 0 ? (
+          <div style="margin-top:8px;font-size:12px;opacity:.78">
+            You will receive ≈ <b>{amountText(estUsdMicro)}</b> (${(estUsdMicro / 1_000_000).toFixed(4)})
+            {auto ? " instantly" : " after approval"}
+          </div>
+        ) : null}
+
+        <button
+          type="button"
+          class="btn primary press"
+          style="width:100%;margin-top:10px"
+          disabled={busy || bal < minW}
+          onClick={submit}
+        >
+          {busy ? "Withdrawing…" : "Withdraw EFORCE to Balance"}
+        </button>
+
+        {info.data?.withdrawals?.length ? (
+          <div style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px;display:flex;flex-direction:column;gap:6px">
+            {info.data.withdrawals.slice(0, 5).map((w) => (
+              <div key={w.id} style="display:flex;justify-content:space-between;align-items:center;font-size:12px">
+                <span>
+                  <b>{w.amount_eforce} EFORCE</b> · {dateTime(w.created_at)}
+                </span>
+                <span style={w.status === "approved" ? "color:#10b981;font-weight:700" : w.status === "rejected" ? "color:#ef4444;font-weight:700" : "color:#f59e0b;font-weight:700"}>
+                  {w.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    </Section>
+  );
+}
+
 export function Wallet() {
   const me = meStore.use()!;
   const res = useAsync(() => api<{ balance: number; items: LedgerItem[] }>("/wallet"), []);
@@ -131,6 +279,8 @@ export function Wallet() {
           <Row lead={<StarsTile />} title={t("wallet.stars")} meta={t("wallet.starsSub")} href="/topup" />
         </List>
       </Section>
+
+      <MiningWithdrawSection onDone={res.reload} />
 
       <Section header={t("wallet.history")} class="day">
         {res.error ? (

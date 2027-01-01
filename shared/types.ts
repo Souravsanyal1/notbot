@@ -91,6 +91,15 @@ export interface Me {
   maxTopupBdt: number;
   bkashMode: "trx" | "checkout";
   bkashNumber: string | null;
+  /** EFORCE mining summary */
+  miningEnabled: boolean;
+  miningBalance: number;
+  miningStartedAt: number | null;
+  miningRatePerHour: number;
+  miningCycleHours: number;
+  eforcePerUsd: number;
+  minMiningWithdraw: number;
+  miningWithdrawAuto: boolean;
   supportUsername: string | null;
   /** Update channel link (Profile tile + join step) */
   channelUrl: string | null;

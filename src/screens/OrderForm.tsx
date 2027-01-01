@@ -261,7 +261,9 @@ export function OrderForm({ serviceId, query }: { serviceId: number; query: URLS
     } catch (e) {
       haptic.error();
       setBusy(false);
-      setError(errText(e));
+      const fallback = errText(e);
+      const detailMsg = e instanceof ApiError && typeof e.details?.message === "string" && e.details.message.trim() ? e.details.message.trim() : null;
+      setError(fallback === t("common.error") && detailMsg ? detailMsg : fallback);
       if (e instanceof ApiError && e.code === "INSUFFICIENT_FUNDS") setPayPick("stars");
     }
   };
