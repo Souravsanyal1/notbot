@@ -40,6 +40,8 @@ function platformFromCategorySlug(slug: string): { slug: string; name: string } 
     tiktok: "TikTok",
     facebook: "Facebook",
     telegram: "Telegram",
+    twitter: "X",
+    x: "X",
   };
   return {
     slug: first,

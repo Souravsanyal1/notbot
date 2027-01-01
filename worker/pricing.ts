@@ -41,6 +41,27 @@ export function countLines(text: string | undefined): number {
 const MAX_FIELD_LENGTH = 2000; // single-value fields without their own max_length
 const MAX_LINES = 10_000;
 
+const BARE_DOMAIN_RE = /^(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?:[/:?#].*)?$/;
+const HANDLE_RE = /^@([A-Za-z0-9_.]{1,64})$/;
+const PLATFORM_HANDLE_BASE: Record<string, string> = {
+  telegram: "https://t.me/",
+  "twitter-x": "https://x.com/",
+  instagram: "https://instagram.com/",
+  tiktok: "https://www.tiktok.com/@",
+};
+
+/** Normalizes bare domain links (e.g. "x.com/user") and @handles to full https:// URLs for strict API v3 validation. */
+export function normalizeLink(raw: string, platform?: string): string {
+  const link = raw.trim();
+  if (!link || /^https?:\/\//i.test(link)) return link;
+  if (BARE_DOMAIN_RE.test(link)) return `https://${link}`;
+  if (platform && Object.hasOwn(PLATFORM_HANDLE_BASE, platform)) {
+    const m = HANDLE_RE.exec(link);
+    if (m) return `${PLATFORM_HANDLE_BASE[platform]}${m[1]}`;
+  }
+  return link;
+}
+
 export interface DraftCheck {
   quantity: number;
   fields: Record<string, string>;

@@ -3,7 +3,7 @@ import type { Env } from "./env";
 import { botText } from "./i18n";
 import { amountText, linkText } from "./botMessages";
 import { NotPanelError, npCall, usdToMicro, type NpAddResult, type NpStatus } from "./notpanel";
-import { orderCharge } from "./pricing";
+import { normalizeLink, orderCharge } from "./pricing";
 import { getSettings } from "./settings";
 import { tg, webAppButton } from "./telegram";
 import type { ServiceDetail } from "../shared/types";
@@ -91,8 +91,20 @@ export class OrderError extends Error {
   }
 }
 
-/** NotPanel error codes that mean "your shop can't sell this right now" rather than "you typed something wrong". */
-const SHOP_SIDE = new Set(["INSUFFICIENT_BALANCE", "ORDER_PLACEMENT_PAUSED", "API_DISABLED", "INVALID_KEY", "INACTIVE_ACCOUNT", "EMAIL_UNVERIFIED"]);
+/** NotPanel / smm-api-v3 error codes that mean "your shop can't sell this right now" rather than "you typed something wrong". */
+const SHOP_SIDE = new Set([
+  "INSUFFICIENT_BALANCE",
+  "ORDER_PLACEMENT_PAUSED",
+  "API_DISABLED",
+  "INVALID_KEY",
+  "INACTIVE_ACCOUNT",
+  "EMAIL_UNVERIFIED",
+  "PROVIDER_NOT_CONFIGURED",
+  "PROVIDER_UNAVAILABLE",
+  "PROVIDER_ERROR",
+  "IDEMPOTENCY_CONFLICT",
+  "INTERNAL_ERROR",
+]);
 
 /** Keys the caller must never be able to set through user-supplied form fields. */
 const RESERVED_PARAMS = new Set([
@@ -114,11 +126,19 @@ function assertOrdersAllowed(env: Env): void {
   if (env.DEV_FAKE_USER_ID && allow !== "1") throw new OrderError("DEV_ORDERS_DISABLED");
 }
 
-/** Maps a NotPanel error for cancel/refill; shop-side codes are hidden behind SERVICE_UNAVAILABLE with no supplier details. */
+/** Maps an API error to a user-safe OrderError; shop-side codes are hidden behind SERVICE_UNAVAILABLE with no supplier details. */
 function shopSafeError(e: NotPanelError): OrderError {
   if (SHOP_SIDE.has(e.code)) {
     console.error("NotPanel shop-side error", e.code, e.message);
     return new OrderError("SERVICE_UNAVAILABLE", undefined);
+  }
+  if (e.code === "DUPLICATE_ORDER") return new OrderError("LINK_BUSY", undefined);
+  if (e.code === "VALIDATION_ERROR") {
+    const d = e.details;
+    if (d && (Object.hasOwn(d, "link") || (d.details && typeof d.details === "object" && Object.hasOwn(d.details, "link")))) {
+      return new OrderError("INVALID_LINK", undefined);
+    }
+    return new OrderError("INVALID_FIELD", undefined);
   }
   return new OrderError(e.code, e.details);
 }
@@ -169,11 +189,12 @@ export async function placeOrder(
   const id = (insert.results[0] as { id: number }).id;
 
   // Form fields go first so they can never override the fixed keys below
+  const apiLink = normalizeLink(link, svc.platform);
   const params: Record<string, string | number | undefined> = {};
   for (const [k, v] of Object.entries(fields)) if (!RESERVED_PARAMS.has(k)) params[k] = v;
   Object.assign(params, {
     service: svc.id,
-    link,
+    link: apiLink,
     request_id: requestId(env, id),
     quantity: svc.quantityMode === "free" ? quantity : undefined,
     drip_feed_total_minutes: dripMinutes,
@@ -203,11 +224,9 @@ export async function placeOrder(
     }
   } catch (e) {
     if (e instanceof NotPanelError && !e.retryable) {
-      const shop = SHOP_SIDE.has(e.code);
-      await failOrder(env, id, shop ? "SERVICE_UNAVAILABLE" : e.code);
-      if (shop) console.error("NotPanel shop-side error", e.code, e.message);
-      // Supplier details are never shown to users
-      throw new OrderError(shop ? "SERVICE_UNAVAILABLE" : e.code, shop ? undefined : e.details);
+      const mapped = shopSafeError(e);
+      await failOrder(env, id, mapped.code);
+      throw mapped;
     }
     console.warn("order submit pending recovery", id, (e as Error).message);
   }

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { notpanelSignature, toHex, validateInitData } from "../worker/auth";
-import { checkDraft, orderCharge, sellRate } from "../worker/pricing";
+import { checkDraft, normalizeLink, orderCharge, sellRate } from "../worker/pricing";
 import { platformName } from "../shared/platforms";
 import { cancelOrder, OrderError, placeOrder, refillOrder, type OrderRow } from "../worker/orders";
 import type { Env } from "../worker/env";
@@ -83,6 +83,24 @@ describe("draft input hardening", () => {
       expect(checkDraft(svc, { link, quantity: 5, dripMinutes: bad })).toMatchObject({ error: expect.stringMatching(/DRIP_FEED/) });
     expect(checkDraft(svc, { link, quantity: 5, dripMinutes: 1.5 })).toEqual({ error: "DRIP_FEED_INVALID" });
     expect(checkDraft({ ...svc, dripfeed: false }, { link, quantity: 5, dripMinutes: 5 })).toEqual({ error: "DRIP_FEED_NOT_AVAILABLE" });
+  });
+});
+
+describe("link normalization", () => {
+  it("adds https:// to bare domain links and supported @handles", () => {
+    expect(normalizeLink("x.com/EliteForceWeb3")).toBe("https://x.com/EliteForceWeb3");
+    expect(normalizeLink(" www.t.me/mychannel/123 ")).toBe("https://www.t.me/mychannel/123");
+    expect(normalizeLink("@EliteForceWeb3", "twitter-x")).toBe("https://x.com/EliteForceWeb3");
+    expect(normalizeLink("@mychannel", "telegram")).toBe("https://t.me/mychannel");
+    expect(normalizeLink("@insta.user", "instagram")).toBe("https://instagram.com/insta.user");
+    expect(normalizeLink("@ttuser", "tiktok")).toBe("https://www.tiktok.com/@ttuser");
+  });
+  it("leaves full URLs and unsupported schemes untouched", () => {
+    expect(normalizeLink("https://x.com/EliteForceWeb3")).toBe("https://x.com/EliteForceWeb3");
+    expect(normalizeLink("http://example.com/p")).toBe("http://example.com/p");
+    expect(normalizeLink("ftp://example.com/file")).toBe("ftp://example.com/file");
+    expect(normalizeLink("javascript:alert(1)")).toBe("javascript:alert(1)");
+    expect(normalizeLink("@someuser")).toBe("@someuser");
   });
 });
 

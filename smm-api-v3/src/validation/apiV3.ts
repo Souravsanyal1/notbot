@@ -71,22 +71,35 @@ export const refillStatusSchema = z.object({
   refill: z.coerce.number().int().positive("refill must be a positive integer"),
 });
 
+const BARE_DOMAIN_RE = /^(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?:[/:?#].*)?$/;
+
+function normalizeOrderLink(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  const trimmed = value.trim();
+  if (!trimmed || /^https?:\/\//i.test(trimmed)) return trimmed;
+  if (BARE_DOMAIN_RE.test(trimmed)) return `https://${trimmed}`;
+  return trimmed;
+}
+
 export const addOrderSchema = z
   .object({
     service: z.coerce.number().int().positive("service must be a positive integer"),
-    link: z
-      .string()
-      .trim()
-      .min(1, "link is required")
-      .max(2048, "link is too long")
-      .refine((v) => {
-        try {
-          const url = new URL(v);
-          return url.protocol === "http:" || url.protocol === "https:";
-        } catch {
-          return false;
-        }
-      }, "link must be a valid http or https URL"),
+    link: z.preprocess(
+      normalizeOrderLink,
+      z
+        .string()
+        .trim()
+        .min(1, "link is required")
+        .max(2048, "link is too long")
+        .refine((v) => {
+          try {
+            const url = new URL(v);
+            return url.protocol === "http:" || url.protocol === "https:";
+          } catch {
+            return false;
+          }
+        }, "link must be a valid http or https URL"),
+    ),
     quantity: z.coerce.number().int().positive("quantity must be a positive integer"),
     comments: z.string().max(10_000).optional(),
     runs: z.coerce.number().int().positive().max(1000).optional(),
