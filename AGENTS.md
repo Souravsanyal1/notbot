@@ -1,4 +1,4 @@
-# NotBot (NotPanel Telegram Mini App)
+# TestBot (NotPanel Telegram Mini App)
 
 - Stack: Preact + Vite (Mini App, `src/`), Hono on Cloudflare Workers (`worker/`), D1 (`migrations/`). One Worker serves
   the app, API, bot webhook and NotPanel webhook on one origin (required by Telegram's Mini App origin hardening).

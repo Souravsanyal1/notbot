@@ -4,17 +4,18 @@ import { balanceStars, MAX_STARS_PER_PAYMENT, shownStars, starsCredit } from "..
 import { LANGS, type Lang } from "../../shared/types";
 import { LIMITS } from "../../shared/brand";
 import { checkImageUpload, deleteAssetStmts, detectImageMime, isAssetKind, putAssetStmts } from "../assets";
+import { creditBkashPayment, type BkashPaymentRow } from "../bkash";
 import { sendPreviews } from "../botMessages";
 import { BRAND_KEYS, normalizeBrandSettings } from "../brandSettings";
 import { MARKUP_SQL, rebuildSummaryStmts, RULE_JOINS } from "../catalog";
 import { connectAll, registerNotPanelWebhook, syncBotTexts } from "../connect";
 import { addedOwners, envOwners, isOwner } from "../env";
-import { npCall, npKey, usdToMicro, verifyNotPanelKey } from "../notpanel";
+import { np, npBaseUrl, npCall, npKey, usdToMicro, verifyNotPanelKey } from "../notpanel";
 import { orderView, type OrderRow } from "../orders";
 import { refundPayment } from "../payments";
 import { sellRate } from "../pricing";
 import { bumpCatalogStmt, DEFAULTS, getSettings, setSettings, setSettingsStmts, type Settings } from "../settings";
-import { startSync, syncProgress } from "../sync";
+import { startSync, syncProgress, syncTick } from "../sync";
 import { type AppEnv, err, readBody } from "./app";
 
 export const admin = new Hono<AppEnv>();
@@ -74,6 +75,18 @@ const EDITABLE: (keyof Settings)[] = [
   "stars_per_usd",
   "min_topup_stars",
   "max_topup_stars",
+  "bkash_enabled",
+  "bdt_per_usd",
+  "min_topup_bdt",
+  "max_topup_bdt",
+  "bkash_mode",
+  "bkash_number",
+  "bkash_auto_approve",
+  "bkash_sandbox",
+  "bkash_app_key",
+  "bkash_app_secret",
+  "bkash_username",
+  "bkash_password",
   "sync_enabled",
   "sync_every_hours",
   "auto_enable_new",
@@ -108,6 +121,9 @@ admin.get("/settings", (c) => {
     bot_username: s.bot_username,
     key_hint: keyHint(c.env, s),
     notpanel_key_source: s.np_api_key ? "saved" : "env",
+    api_url: s.np_api_url || c.env.NOTPANEL_API_URL || "http://localhost:3000/api/v3",
+    api_url_saved: s.np_api_url,
+    api_url_source: s.np_api_url ? "saved" : c.env.NOTPANEL_API_URL ? "env" : "default",
     owners: { env: envOwners(c.env), added: addedOwners(s) },
   });
 });
@@ -132,6 +148,8 @@ admin.put("/settings", async (c) => {
     return v === undefined || (v >= lo && v <= hi);
   };
   if (!inRange("stars_per_usd", 1, 1000)) return bad("stars_per_usd");
+  if (!inRange("bdt_per_usd", 1, 10000)) return bad("bdt_per_usd");
+  if (values.bkash_mode !== undefined && values.bkash_mode !== "trx" && values.bkash_mode !== "checkout") return bad("bkash_mode");
   if (!inRange("referral_reward_stars", 0, 100) || (values.referral_reward_stars !== undefined && !Number.isInteger(values.referral_reward_stars)))
     return bad("referral_reward_stars");
   if (!inRange("referral_daily_cap", 0, 10000)) return bad("referral_daily_cap");
@@ -143,6 +161,10 @@ admin.put("/settings", async (c) => {
   const maxTopup = values.max_topup_stars ?? cur.max_topup_stars;
   if (!Number.isInteger(minTopup) || minTopup < 1) return bad("min_topup_stars");
   if (!Number.isInteger(maxTopup) || maxTopup < minTopup || maxTopup > MAX_STARS_PER_PAYMENT) return bad("max_topup_stars");
+  const minBdt = values.min_topup_bdt ?? cur.min_topup_bdt;
+  const maxBdt = values.max_topup_bdt ?? cur.max_topup_bdt;
+  if (!Number.isFinite(minBdt) || minBdt < 1) return bad("min_topup_bdt");
+  if (!Number.isFinite(maxBdt) || maxBdt < minBdt || maxBdt > 1_000_000) return bad("max_topup_bdt");
   if (values.support_username) values.support_username = values.support_username.replace(/^@/, "");
   if (values.channel_url && !/^https:\/\/t\.me\//.test(values.channel_url)) return err(c, 400, "INVALID_VALUE", { key: "channel_url" });
   if (values.channel_id && !/^-100\d{5,}$/.test(values.channel_id)) return err(c, 400, "INVALID_VALUE", { key: "channel_id" });
@@ -173,19 +195,107 @@ admin.put("/owners", async (c) => {
   return c.json({ ok: true, owners: { env: fixed, added } });
 });
 
-/** Replaces the NotPanel API key after NotPanel itself accepted it. The key is never returned, only its last 4 characters. */
-admin.put("/notpanel-key", async (c) => {
-  const b = await readBody<{ key?: unknown }>(c);
-  if (!b || typeof b.key !== "string" || b.key.length > 200) return err(c, 400, "INVALID_BODY");
-  const key = b.key.trim();
-  const check = await verifyNotPanelKey(key);
-  if (!check.ok) return err(c, 400, check.code, { message: check.message });
+/** Tests an API URL and key without saving them (returns balance and catalog service count). */
+admin.post("/api-test", async (c) => {
+  const b = await readBody<{ key?: unknown; apiUrl?: unknown }>(c);
+  if (!b) return err(c, 400, "INVALID_BODY");
   const old = c.get("settings");
-  await setSettings(c.env, { np_api_key: key });
-  // The NotPanel webhook belongs to the account of the key: register it again with the new one
-  const wh = await registerNotPanelWebhook(c.env, { ...old, np_webhook_id: "" }, new URL(c.req.url).origin);
+  const rawUrl = typeof b.apiUrl === "string" ? b.apiUrl.trim() : old.np_api_url;
+  const rawKey = typeof b.key === "string" && b.key.trim() ? b.key.trim() : npKey(c.env, old);
+  if (!rawKey) return err(c, 400, "NOT_NOTPANEL_KEY", { message: "Enter an API key first." });
+  let resolvedUrl: string;
+  try {
+    resolvedUrl = npBaseUrl(c.env, { np_api_url: rawUrl });
+  } catch (e) {
+    return err(c, 400, "INVALID_URL", { message: (e as Error).message });
+  }
+  const check = await verifyNotPanelKey(rawKey, resolvedUrl);
+  if (!check.ok) return err(c, 400, check.code, { message: check.message });
+  try {
+    const [bal, cat] = await Promise.all([
+      np<{ balance: string | number; currency: string }>(rawKey, "balance", {}, resolvedUrl),
+      np<{ total?: number; total_pages: number; catalog_updated_at: string; items: unknown[] }>(rawKey, "catalog", { page: 1, limit: 1 }, resolvedUrl),
+    ]);
+    return c.json({
+      ok: true,
+      api_url: resolvedUrl,
+      balance: String(bal.balance),
+      currency: bal.currency,
+      total: typeof cat.total === "number" ? cat.total : cat.items.length,
+      total_pages: cat.total_pages,
+      catalog_updated_at: cat.catalog_updated_at,
+    });
+  } catch (e) {
+    return err(c, 400, "NOTPANEL_REJECTED", { message: (e as Error).message });
+  }
+});
+
+/** Replaces the API key and/or API URL (NotPanel or smm-api-v3) after verifying it. The key is never returned, only its last 4 characters. */
+admin.put("/notpanel-key", async (c) => {
+  const b = await readBody<{ key?: unknown; apiUrl?: unknown }>(c);
+  if (!b) return err(c, 400, "INVALID_BODY");
+  const old = c.get("settings");
+
+  let nextApiUrl = old.np_api_url;
+  let urlProvided = false;
+  if (b.apiUrl !== undefined) {
+    if (typeof b.apiUrl !== "string" || b.apiUrl.length > 300) return err(c, 400, "INVALID_URL");
+    const trimmed = b.apiUrl.trim();
+    urlProvided = true;
+    if (!trimmed) {
+      nextApiUrl = "";
+    } else {
+      let parsed: URL;
+      try {
+        parsed = new URL(trimmed);
+      } catch {
+        return err(c, 400, "INVALID_URL", { message: "Enter a valid http:// or https:// API URL." });
+      }
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        return err(c, 400, "INVALID_URL", { message: "API URL must start with http:// or https://." });
+      }
+      nextApiUrl = parsed.toString().replace(/\/+$/, "");
+    }
+  }
+
+  let key = "";
+  let keyProvided = false;
+  if (b.key !== undefined && String(b.key).trim() !== "") {
+    if (typeof b.key !== "string" || b.key.length > 200) return err(c, 400, "INVALID_BODY");
+    key = b.key.trim();
+    keyProvided = true;
+  } else {
+    key = npKey(c.env, old);
+  }
+
+  if (!key) return err(c, 400, "NOT_NOTPANEL_KEY", { message: "Enter an API key first." });
+
+  const resolvedUrl = npBaseUrl(c.env, { np_api_url: nextApiUrl });
+  const check = await verifyNotPanelKey(key, resolvedUrl);
+  if (!check.ok) return err(c, 400, check.code, { message: check.message });
+
+  const patch: Partial<Settings> = {};
+  if (keyProvided) patch.np_api_key = key;
+  if (urlProvided) {
+    patch.np_api_url = nextApiUrl;
+    // Custom API endpoints (like smm-api-v3) don't supply average_time_minutes, so auto-disable only_timed
+    if (nextApiUrl && nextApiUrl !== "https://notpanel.com/api/v3") patch.only_timed = 0;
+  }
+  if (Object.keys(patch).length) await setSettings(c.env, patch);
+
+  const nextSettings = { ...old, ...patch, np_webhook_id: "" };
+  // Webhook only works on NotPanel (smm-api-v3 gracefully fails and cron polls instead)
+  const wh = await registerNotPanelWebhook(c.env, nextSettings, new URL(c.req.url).origin);
   if (wh.values) await setSettings(c.env, wh.values);
-  return c.json({ ok: true, key_hint: "…" + key.slice(-4), webhook: !wh.error });
+  return c.json({
+    ok: true,
+    key_hint: "…" + key.slice(-4),
+    key_source: patch.np_api_key !== undefined ? "saved" : old.np_api_key ? "saved" : "env",
+    api_url: resolvedUrl,
+    api_url_saved: nextApiUrl,
+    api_url_source: nextApiUrl ? "saved" : c.env.NOTPANEL_API_URL ? "env" : "default",
+    webhook: !wh.error,
+  });
 });
 
 /** Logo / welcome banner: raw image body (PNG, JPEG or WebP, checked by content, not by name) */
@@ -211,8 +321,12 @@ admin.delete("/assets/:kind", async (c) => {
 });
 
 admin.post("/sync", async (c) => {
-  if (!syncProgress(c.get("settings")).running) await startSync(c.env, { force: true });
-  return c.json({ ok: true, ...syncProgress(await getSettings(c.env)) });
+  await startSync(c.env, { force: true });
+  // Run one tick immediately so local dev and small catalogs (like smm-api-v3) finish right away instead of waiting for cron
+  const result = await syncTick(c.env).catch((e) => ({ error: (e as Error).message }));
+  const progress = syncProgress(await getSettings(c.env, { fresh: true }));
+  if (result.error) return err(c, 502, "SYNC_FAILED", { message: result.error, ...progress });
+  return c.json({ ok: true, ...progress });
 });
 
 // ---- Prices: platforms → categories → services ----
@@ -281,6 +395,87 @@ function page<T>(rows: T[], cursor: (last: T) => string | number) {
   const items = more ? rows.slice(0, PAGE) : rows;
   return { items, next: more ? cursor(items[PAGE - 1]) : null };
 }
+
+admin.post("/services", async (c) => {
+  const b = await readBody<{
+    id?: unknown;
+    platform?: unknown;
+    category?: unknown;
+    name?: unknown;
+    rate_usd?: unknown;
+    min?: unknown;
+    max?: unknown;
+    refill?: unknown;
+    cancel?: unknown;
+    dripfeed?: unknown;
+    enabled?: unknown;
+    markup_pct?: unknown;
+    description?: unknown;
+  }>(c);
+  if (!b) return err(c, 400, "INVALID_BODY");
+  const platform = typeof b.platform === "string" ? b.platform.trim().toLowerCase() : "";
+  const category = typeof b.category === "string" ? b.category.trim().slice(0, 80) : "";
+  const name = typeof b.name === "string" ? b.name.trim().slice(0, 200) : "";
+  const rateUsd = Number(b.rate_usd);
+  const min = Math.floor(Number(b.min));
+  const max = Math.floor(Number(b.max));
+  if (!platform || !/^[a-z0-9-]+$/.test(platform)) return err(c, 400, "INVALID_VALUE", { key: "platform", message: "Choose a valid platform." });
+  if (!category) return err(c, 400, "INVALID_VALUE", { key: "category", message: "Enter a category name." });
+  if (!name) return err(c, 400, "INVALID_VALUE", { key: "name", message: "Enter a service name." });
+  if (!Number.isFinite(rateUsd) || rateUsd <= 0) return err(c, 400, "INVALID_VALUE", { key: "rate_usd", message: "Rate per 1,000 (USD) must be above 0." });
+  if (!Number.isInteger(min) || min < 1 || !Number.isInteger(max) || max < min)
+    return err(c, 400, "INVALID_VALUE", { key: "min", message: "Enter valid Min and Max quantities (Max >= Min)." });
+
+  let id: number;
+  if (b.id !== undefined && String(b.id).trim() !== "") {
+    id = Math.floor(Number(b.id));
+    if (!Number.isSafeInteger(id) || id <= 0) return err(c, 400, "INVALID_VALUE", { key: "id", message: "Service ID must be a positive integer." });
+    const exists = await c.env.DB.prepare("SELECT id FROM services WHERE id = ?1").bind(id).first<{ id: number }>();
+    if (exists) return err(c, 409, "SERVICE_EXISTS", { message: `Service #${id} already exists.` });
+  } else {
+    const row = await c.env.DB.prepare("SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM services").first<{ next_id: number }>();
+    id = Math.max(1000, row?.next_id ?? 1000);
+  }
+
+  const rateMicro = Math.round(rateUsd * 1_000_000);
+  const categorySlug = category
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+  const markupPct =
+    b.markup_pct !== undefined && b.markup_pct !== null && String(b.markup_pct).trim() !== "" ? Number(b.markup_pct) : null;
+  if (markupPct !== null && (!Number.isFinite(markupPct) || markupPct < 0 || markupPct > 1000)) {
+    return err(c, 400, "INVALID_VALUE", { key: "markup_pct", message: "Markup % must be between 0 and 1,000." });
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const s = c.get("settings");
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO services (id, platform, category, category_slug, name, type_key, rate, min, max, step, refill, cancel,
+         dripfeed, drip_feed, fields, avg_minutes, description, sort, hash, present, missed, enabled, markup_pct, first_seen_at, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, 'default', ?6, ?7, ?8, 1, ?9, ?10, ?11, NULL, '[]', NULL, ?12, 0, 'manual', 1, 0, ?13, ?14, ?15, ?15)`,
+    ).bind(
+      id,
+      platform,
+      category,
+      categorySlug,
+      name,
+      rateMicro,
+      min,
+      max,
+      b.refill ? 1 : 0,
+      b.cancel ? 1 : 0,
+      b.dripfeed ? 1 : 0,
+      typeof b.description === "string" && b.description.trim() ? b.description.trim().slice(0, 1000) : null,
+      b.enabled === false ? 0 : 1,
+      markupPct,
+      now,
+    ),
+    ...rebuildSummaryStmts(c.env, s),
+    bumpCatalogStmt(c.env),
+  ]);
+  return c.json({ ok: true, id });
+});
 
 admin.get("/services", async (c) => {
   const s = c.get("settings");
@@ -399,6 +594,48 @@ admin.get("/price-changes", async (c) => {
     .bind(...vals)
     .all<{ id: number }>();
   return c.json(page(results, (r) => r.id));
+});
+
+// ---- bKash (BDT ৳) Payments ----
+
+admin.get("/bkash", async (c) => {
+  const status = c.req.query("status") ?? "";
+  const q = (c.req.query("q") ?? "").trim();
+  const where: string[] = [];
+  const vals: unknown[] = [];
+  if (status) {
+    vals.push(status);
+    where.push(`b.status = ?${vals.length}`);
+  }
+  if (q) {
+    vals.push(q, likeOf(q));
+    where.push(`(CAST(b.id AS TEXT) = ?${vals.length - 1} OR CAST(b.user_id AS TEXT) = ?${vals.length - 1} OR b.trx_id LIKE ?${vals.length} OR b.sender_number LIKE ?${vals.length})`);
+  }
+  const { results } = await c.env.DB.prepare(
+    `SELECT b.*, u.first_name, u.username FROM bkash_payments b LEFT JOIN users u ON u.id = b.user_id
+     ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY b.id DESC LIMIT 50`,
+  )
+    .bind(...vals)
+    .all<BkashPaymentRow & { first_name: string | null; username: string | null }>();
+  return c.json({ items: results });
+});
+
+admin.post("/bkash/:id/approve", async (c) => {
+  const id = Number(c.req.param("id"));
+  const credited = await creditBkashPayment(c.env, id, { note: "approved by admin" });
+  if (!credited) return err(c, 400, "CANNOT_APPROVE", { message: "Payment not found or already processed." });
+  return c.json({ ok: true });
+});
+
+admin.post("/bkash/:id/reject", async (c) => {
+  const id = Number(c.req.param("id"));
+  const b = await readBody<{ note?: unknown }>(c);
+  const note = typeof b?.note === "string" ? b.note.trim().slice(0, 200) : "rejected by admin";
+  const r = await c.env.DB.prepare("UPDATE bkash_payments SET status = 'rejected', note = ?2 WHERE id = ?1 AND status = 'pending'")
+    .bind(id, note)
+    .run();
+  if (!r.meta.changes) return err(c, 400, "CANNOT_REJECT", { message: "Payment not found or already processed." });
+  return c.json({ ok: true });
 });
 
 // ---- Payments ----
@@ -599,6 +836,59 @@ admin.post("/users/:id/balance", async (c) => {
   ]);
   if (!upd.meta.changes) return err(c, 400, "INVALID_AMOUNT");
   return c.json({ ok: true });
+});
+
+admin.post("/users", async (c) => {
+  const b = await readBody<{ id?: unknown; first_name?: unknown; last_name?: unknown; username?: unknown; balance_stars?: unknown; note?: unknown }>(c);
+  if (!b) return err(c, 400, "INVALID_BODY");
+  const id = Number(b.id);
+  if (!Number.isSafeInteger(id) || id <= 0) return err(c, 400, "INVALID_VALUE", { key: "id", message: "Enter a valid Telegram user ID." });
+  const firstName = typeof b.first_name === "string" ? b.first_name.trim().slice(0, 64) : "";
+  const lastName = typeof b.last_name === "string" ? b.last_name.trim().slice(0, 64) : "";
+  const username = typeof b.username === "string" ? b.username.trim().replace(/^@/, "").slice(0, 64) || null : null;
+  const stars = b.balance_stars === undefined || b.balance_stars === "" ? 0 : Number(b.balance_stars);
+  if (!Number.isInteger(stars) || stars < 0 || stars > 1_000_000) return err(c, 400, "INVALID_AMOUNT");
+  const now = Math.floor(Date.now() / 1000);
+  const existing = await c.env.DB.prepare("SELECT id FROM users WHERE id = ?1").bind(id).first<{ id: number }>();
+  if (existing) return err(c, 409, "USER_EXISTS", { message: "That user ID already exists." });
+  const delta = stars > 0 ? starsCredit(stars, c.get("settings").stars_per_usd) : 0;
+  const stmts: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `INSERT INTO users (id, first_name, last_name, username, photo_url, language_code, balance, notify, created_at, last_seen_at)
+       VALUES (?1, ?2, ?3, ?4, NULL, 'en', ?5, 1, ?6, ?6)`,
+    ).bind(id, firstName || `User ${id}`, lastName, username, delta, now),
+  ];
+  if (delta > 0) {
+    stmts.push(
+      c.env.DB.prepare("INSERT INTO ledger (user_id, delta, kind, note, created_at) VALUES (?1, ?2, 'admin', ?3, ?4)").bind(
+        id,
+        delta,
+        (typeof b.note === "string" ? b.note.trim().slice(0, 200) : "") || "added by admin",
+        now,
+      ),
+    );
+  }
+  await c.env.DB.batch(stmts);
+  return c.json({ ok: true, id });
+});
+
+admin.post("/users/:id/admin", async (c) => {
+  const b = await readBody<{ admin?: unknown }>(c);
+  if (!b || typeof b.admin !== "boolean") return err(c, 400, "INVALID_BODY");
+  const id = Number(c.req.param("id"));
+  if (!Number.isSafeInteger(id) || id <= 0) return err(c, 400, "INVALID_VALUE");
+  const s = await getSettings(c.env, { fresh: true });
+  const fixed = envOwners(c.env);
+  if (!b.admin && fixed.includes(id)) return err(c, 400, "ENV_OWNER", { message: "This admin is set in OWNER_IDS on the host." });
+  let added = addedOwners(s);
+  if (b.admin) {
+    if (!fixed.includes(id) && !added.includes(id)) added = [...added, id];
+  } else {
+    added = added.filter((x) => x !== id);
+    if (!fixed.length && !added.length) return err(c, 400, "LAST_OWNER", { message: "You can't remove the last admin." });
+  }
+  await setSettings(c.env, { owner_ids: added.join(",") });
+  return c.json({ ok: true, owners: { env: fixed, added } });
 });
 
 admin.post("/users/:id/ban", async (c) => {

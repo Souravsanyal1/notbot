@@ -32,6 +32,10 @@ const NAMES: Record<string, string> = {
   github: "GitHub",
   google: "Google",
   tidal: "Tidal",
+  "website-traffic": "Website Traffic",
+  "potato-chat": "Potato Chat",
+  roblox: "Roblox",
+  substack: "Substack",
   other: "Other",
 };
 

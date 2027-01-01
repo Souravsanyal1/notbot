@@ -5,7 +5,23 @@ import { looksLikeNotPanelKey } from "../shared/brand";
 import type { Env } from "./env";
 import { getSettings, type Settings } from "./settings";
 
-const BASE = "https://notpanel.com/api/v3";
+export const DEFAULT_NP_BASE = "http://localhost:3000/api/v3";
+
+/** Resolves the configured smm-api-v3 base URL (saved setting → env override → local default). */
+export function npBaseUrl(env?: Pick<Env, "NOTPANEL_API_URL">, s?: Pick<Settings, "np_api_url">): string {
+  const raw = s?.np_api_url?.trim() || env?.NOTPANEL_API_URL?.trim();
+  if (!raw) return DEFAULT_NP_BASE;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new NotPanelError("Invalid API URL", "INVALID_CONFIG", false, 0);
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new NotPanelError("API URL must use http or https", "INVALID_CONFIG", false, 0);
+  }
+  return parsed.toString().replace(/\/+$/, "");
+}
 
 export class NotPanelError extends Error {
   constructor(
@@ -67,17 +83,22 @@ export interface NpAddResult {
 /** The key in use: the one saved in setup/admin, else the NOTPANEL_API_KEY secret. */
 export const npKey = (env: Pick<Env, "NOTPANEL_API_KEY">, s: Pick<Settings, "np_api_key">): string => s.np_api_key.trim() || env.NOTPANEL_API_KEY?.trim() || "";
 
-export async function np<T = unknown>(key: string, action: string, params: Record<string, string | number | undefined> = {}): Promise<T> {
-  if (!looksLikeNotPanelKey(key)) throw new NotPanelError("Not a NotPanel API key", "INVALID_KEY", false, 0);
+export async function np<T = unknown>(
+  key: string,
+  action: string,
+  params: Record<string, string | number | undefined> = {},
+  baseUrl: string = DEFAULT_NP_BASE,
+): Promise<T> {
+  if (!looksLikeNotPanelKey(key)) throw new NotPanelError("Not a valid API key", "INVALID_KEY", false, 0);
   key = key.trim();
   const body = new URLSearchParams({ key, action });
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== "") body.set(k, String(v));
   let res: Response;
   try {
-    // Never follow a redirect: the key must only ever be sent to NotPanel ("manual" returns the 3xx unfollowed)
-    res = await fetch(BASE, { method: "POST", body, redirect: "manual", signal: AbortSignal.timeout(25_000) });
+    // Never follow a redirect: the key must only ever be sent to the configured API endpoint
+    res = await fetch(baseUrl, { method: "POST", body, redirect: "manual", signal: AbortSignal.timeout(25_000) });
   } catch (e) {
-    throw new NotPanelError(`NotPanel unreachable: ${(e as Error).message}`, "NETWORK", true, 0);
+    throw new NotPanelError(`API unreachable: ${(e as Error).message}`, "NETWORK", true, 0);
   }
   const text = await res.text();
   let data: any;
@@ -100,32 +121,46 @@ export function usdToMicro(v: string | number | null | undefined): number {
   return Math.round(Number(v) * 1_000_000);
 }
 
-/** np() with the effective key (settings are memoised, so this is cheap) */
+/** np() with the effective key and URL (settings are memoised, so this is cheap) */
 export async function npCall<T = unknown>(env: Env, action: string, params: Record<string, string | number | undefined> = {}): Promise<T> {
-  return np<T>(npKey(env, await getSettings(env)), action, params);
+  const s = await getSettings(env);
+  return np<T>(npKey(env, s), action, params, npBaseUrl(env, s));
 }
 
 export type KeyCheck = { ok: true } | { ok: false; code: "NOT_NOTPANEL_KEY" | "NOTPANEL_REJECTED"; message: string };
 
 /**
- * Accepts a key only if it looks like a NotPanel key AND NotPanel itself answers the way NotPanel answers:
+ * Accepts a key only if it looks like a NotPanel or smm-api-v3 key AND the API answers as expected:
  * `balance` returns {balance, currency} and `catalog` (page 1, limit 1) returns a catalog page. Read-only calls.
  */
-export async function verifyNotPanelKey(key: string): Promise<KeyCheck> {
-  if (!looksLikeNotPanelKey(key)) return { ok: false, code: "NOT_NOTPANEL_KEY", message: "This is not a NotPanel API key (it starts with np_live_)." };
+export async function verifyNotPanelKey(key: string, baseUrl: string = DEFAULT_NP_BASE): Promise<KeyCheck> {
+  if (!looksLikeNotPanelKey(key)) {
+    return { ok: false, code: "NOT_NOTPANEL_KEY", message: "This is not a valid API key (it starts with np_live_ or smm_live_)." };
+  }
   const rejected = (e: unknown): KeyCheck => ({
     ok: false,
     code: "NOTPANEL_REJECTED",
-    message: e instanceof NotPanelError && e.code !== "NETWORK" && e.code !== "BAD_RESPONSE" ? e.message : "NotPanel did not give the expected answer. Check the key and try again.",
+    message: e instanceof NotPanelError && e.code !== "NETWORK" && e.code !== "BAD_RESPONSE" ? e.message : "The API did not give the expected answer. Check the key and API URL and try again.",
   });
   try {
-    const bal = await np<{ balance?: unknown; currency?: unknown }>(key, "balance");
+    const bal = await np<{ balance?: unknown; currency?: unknown }>(key, "balance", {}, baseUrl);
     if (!bal || typeof bal !== "object" || !(typeof bal.balance === "string" || typeof bal.balance === "number") || typeof bal.currency !== "string")
-      return { ok: false, code: "NOT_NOTPANEL_KEY", message: "This key did not answer like a NotPanel account." };
-    const cat = await np<{ catalog_updated_at?: unknown; total_pages?: unknown; items?: { service?: unknown; platform?: { slug?: unknown } | null }[] }>(key, "catalog", { page: 1, limit: 1 });
+      return { ok: false, code: "NOT_NOTPANEL_KEY", message: "This key did not answer like a compatible API account." };
+    const cat = await np<{ catalog_updated_at?: unknown; total_pages?: unknown; items?: { service?: unknown; platform?: { slug?: unknown } | null }[] }>(
+      key,
+      "catalog",
+      { page: 1, limit: 1 },
+      baseUrl,
+    );
     const first = Array.isArray(cat?.items) ? cat.items[0] : undefined;
-    if (!cat || typeof cat.catalog_updated_at !== "string" || typeof cat.total_pages !== "number" || !first || first.service === undefined || (first.platform != null && typeof first.platform.slug !== "string"))
-      return { ok: false, code: "NOT_NOTPANEL_KEY", message: "This key did not return the NotPanel catalog." };
+    if (
+      !cat ||
+      typeof cat.catalog_updated_at !== "string" ||
+      typeof cat.total_pages !== "number" ||
+      !Array.isArray(cat.items) ||
+      (first !== undefined && (first.service === undefined || (first.platform != null && typeof first.platform.slug !== "string")))
+    )
+      return { ok: false, code: "NOT_NOTPANEL_KEY", message: "This key did not return a valid catalog." };
     return { ok: true };
   } catch (e) {
     return rejected(e);

@@ -1,6 +1,6 @@
-# NotBot: your own SMM shop inside Telegram
+# TestBot: your own SMM shop inside Telegram
 
-NotBot is a Telegram bot and Mini App that sells social media growth services (followers, views, likes and more
+TestBot is a Telegram bot and Mini App that sells social media growth services (followers, views, likes and more
 for Telegram, Instagram, TikTok, YouTube, X and 30+ platforms). Customers pay with **Telegram Stars**, and every
 order is fulfilled automatically by [NotPanel](https://notpanel.com) through your own NotPanel API key. You set the
 prices; the markup is your profit.
@@ -10,7 +10,7 @@ It runs on **Cloudflare's free plan** and deploys in a few clicks. Name, logo, c
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/rehul888/notbot)
 
 <p align="center">
-  <img src="docs/screenshots/hero.webp" alt="NotBot Mini App: home screen, order form and order tracking" width="100%">
+  <img src="docs/screenshots/hero.webp" alt="TestBot Mini App: home screen, order form and order tracking" width="100%">
 </p>
 
 ## Features
@@ -58,7 +58,7 @@ It runs on **Cloudflare's free plan** and deploys in a few clicks. Name, logo, c
    - `NOTPANEL_API_KEY`: your NotPanel API key (starts with `np_live_`).
    - `OWNER_IDS` (optional): your Telegram user ID, if you want to be admin straight away. Leave it empty to claim
      admin in the next step instead.
-3. When the deploy finishes, open your app's address (for example `https://notbot.<you>.workers.dev`).
+3. When the deploy finishes, open your app's address (for example `https://testbot.<you>.workers.dev`).
 4. The setup page asks for your bot token once (to prove the bot is yours), checks your NotPanel key, and sets up
    everything in Telegram for you: webhook, the **Open App** button, commands, and the bot's name and description
    in all languages.

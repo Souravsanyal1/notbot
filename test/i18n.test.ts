@@ -104,12 +104,12 @@ describe("brand placeholder", () => {
     expect(botText("en", "cmdStart")).toBe("Open A&amp;B");
     expect(botPlain("en", "cmdStart")).toBe("Open A&B");
     expect(botPlain("en", "cmdStart", { brand: "X" })).toBe("Open X");
-    setBotBrand("NotBot");
+    setBotBrand("TestBot");
   });
 });
 
 describe("botAboutFor", () => {
-  it.each(["NotBot", "B".repeat(LIMITS.brandName), "😀".repeat(LIMITS.brandName / 2), "Ж".repeat(LIMITS.brandName)])(
+  it.each(["TestBot", "B".repeat(LIMITS.brandName), "😀".repeat(LIMITS.brandName / 2), "Ж".repeat(LIMITS.brandName)])(
     "stays within Telegram limits for brand %#",
     (brand) => {
       const about = botAboutFor(brand);

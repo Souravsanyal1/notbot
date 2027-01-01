@@ -1,0 +1,30 @@
+[
+  {
+    "category": "Instagram Followers",
+    "name": "Instagram Followers - Standard",
+    "type": "Default",
+    "rate": "2.50",
+    "min": 100,
+    "max": 10000,
+    "refill": true,
+    "cancel": false,
+    "dripfeed": false,
+    "providerCode": "my_provider",
+    "externalServiceId": "1",
+    "priority": 1
+  },
+  {
+    "category": "Telegram Members",
+    "name": "Telegram Members - Standard",
+    "type": "Default",
+    "rate": "1.80",
+    "min": 100,
+    "max": 50000,
+    "refill": true,
+    "cancel": false,
+    "dripfeed": false,
+    "providerCode": "my_provider",
+    "externalServiceId": "2",
+    "priority": 1
+  }
+]

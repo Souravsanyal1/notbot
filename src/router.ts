@@ -15,7 +15,10 @@ type State = { depth?: number; y?: number } | null;
 function parse(): Route {
   // Telegram appends its launch data (#tgWebAppData=…&tgWebAppVersion=…) to the URL; ignore it.
   let raw = location.hash.replace(/^#/, "").replace(/[?&]?tgWebApp[\s\S]*$/, "");
-  if (!raw.startsWith("/")) raw = "/";
+  if (!raw.startsWith("/")) {
+    // Also support direct browser paths like /admin/prices when no hash route is present
+    raw = location.pathname && location.pathname !== "/" ? `${location.pathname}${location.search}` : "/";
+  }
   const [path, q = ""] = raw.split("?");
   return { path, parts: path.split("/").filter(Boolean).map(decodeURIComponent), query: new URLSearchParams(q) };
 }

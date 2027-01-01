@@ -287,7 +287,7 @@ function KeyStep({ status, call, onStatus, onExpired }: { status: SetupStatus; c
     if (busy) return;
     const key = value.trim();
     if (!looksLikeNotPanelKey(key)) {
-      setErr("This isn't a NotPanel API key. NotPanel keys start with np_live_. Copy it again from your notpanel.com account.");
+      setErr("This isn't a valid API key. Keys start with smm_live_ (or np_live_).");
       return;
     }
     setBusy(true);
@@ -304,23 +304,16 @@ function KeyStep({ status, call, onStatus, onExpired }: { status: SetupStatus; c
 
   return (
     <Screen bottom="none" class="onboard">
-      <Hero step={2} title="Connect NotPanel" sub={status.botUsername ? `@${status.botUsername} is verified. Next, the account that fulfils your orders.` : "Next, the account that fulfils your orders."} />
+      <Hero step={2} title="Connect smm-api-v3" sub={status.botUsername ? `@${status.botUsername} is verified. Next, connect your smm-api-v3 account.` : "Next, connect your smm-api-v3 account."} />
       {status.notpanelError ? <Notice tone="warn">{status.notpanelError}</Notice> : null}
       <form class="setup-form" onSubmit={submit}>
         <div class="card pad setup-how">
           <ol>
-            <li>
-              Create a free account on{" "}
-              <a href="https://notpanel.com" target="_blank" rel="noopener">
-                notpanel.com
-              </a>
-              .
-            </li>
-            <li>Open the API section and create an API key.</li>
-            <li>Paste the key below. You can change it later in the admin panel.</li>
+            <li>Generate an API key in your smm-api-v3 backend.</li>
+            <li>Paste the key below. You can change the URL and key later in the admin panel.</li>
           </ol>
         </div>
-        <Field id="setup-key" label="NotPanel API key" type="password" lead="plug" value={value} onInput={(v) => (setValue(v), setErr(null))} placeholder="np_live_..." error={err} help="Only NotPanel keys work here." enterKeyHint="go" dir="ltr" />
+        <Field id="setup-key" label="smm-api-v3 API key" type="password" lead="plug" value={value} onInput={(v) => (setValue(v), setErr(null))} placeholder="smm_live_..." error={err} help="Use your smm-api-v3 API key." enterKeyHint="go" dir="ltr" />
         <button type="submit" class="btn" disabled={busy || !value.trim()} aria-busy={busy ? "true" : undefined}>
           {busy ? <span class="spin" aria-hidden="true" /> : null}
           Check and save key

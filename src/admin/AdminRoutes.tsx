@@ -1,7 +1,7 @@
 // Owner-only admin panel (English only, per AGENTS.md). The server checks the owner's Telegram ID on every /api/admin call.
 // Same primitives as the customer screens (spec §5.13): Screen + LargeTitle + Section/List/Row, saves on the MainButton.
 import type { ComponentChildren, JSX } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { platformName } from "../../shared/platforms";
 import type { OrderView } from "../../shared/types";
 import { api, ApiError, clearApiCache } from "../api";
@@ -10,7 +10,7 @@ import { dateTime, num, starsRate } from "../format";
 import { Icon, type IconName } from "../icons";
 import { refreshMe } from "../me";
 import { back as goBack, enc, navigate } from "../router";
-import { confirmDialog, haptic, openLink, type ButtonSpec } from "../tg";
+import { confirmDialog, haptic, type ButtonSpec } from "../tg";
 import { AdminBranding } from "./Branding";
 import { AdminsSection, NotPanelKeySection, type Owners } from "./Access";
 import {
@@ -50,6 +50,7 @@ export function AdminRoutes({ parts, query }: { parts: string[]; query: URLSearc
   if (a === "prices") return <AdminPrices q={query.get("q") ?? ""} />;
   if (a === "changes") return <AdminChanges />;
   if (a === "payments") return <AdminPayments />;
+  if (a === "bkash") return <AdminBkash />;
   if (a === "users") return <AdminUsers />;
   if (a === "referrals") return <AdminReferrals />;
   if (a === "orders") return <AdminOrders />;
@@ -60,7 +61,7 @@ export function AdminRoutes({ parts, query }: { parts: string[]; query: URLSearc
 
 // ---------------- helpers ----------------
 
-const NP_WALLET = "https://notpanel.com/dashboard/wallet";
+
 const MAX_MARKUP = 1000;
 const ONE_USD = 1_000_000;
 
@@ -228,11 +229,11 @@ function Stat({ label, ok, sub, wide, children }: { label: string; ok?: boolean;
   );
 }
 
-/** "Example: a $1.00 NotPanel service sells for $1.40." */
+/** "Example: a $1.00 API service sells for $1.40." */
 function Example({ markup }: { markup: number }) {
   return (
     <>
-      Example: a <Num>{money(ONE_USD)}</Num> NotPanel service sells for <Num>{money(sellFor(ONE_USD, markup))}</Num>.
+      Example: a <Num>{money(ONE_USD)}</Num> API service sells for <Num>{money(sellFor(ONE_USD, markup))}</Num>.
     </>
   );
 }
@@ -276,7 +277,7 @@ function MarkupEditor({ value, onChange, presets = [20, 30, 50, 100], class: cls
               onChange(Math.max(0, Math.min(MAX_MARKUP, Number(raw) || 0)));
             }}
           />
-          <span class="qty-unit">on top of NotPanel prices</span>
+          <span class="qty-unit">on top of API prices</span>
         </div>
         <button type="button" class="iconbtn lg qty-btn" aria-label="Raise markup by 5%" onClick={() => step(1)}>
           <Icon name="plus" size={20} stroke={2.4} />
@@ -306,6 +307,7 @@ const MANAGE: [string, IconName, string, string][] = [
   ["Services & prices", "sliders", "var(--lavender-strong)", "/admin/prices"],
   ["Price changes", "chart", "var(--sky)", "/admin/changes"],
   ["Payments", "wallet", "var(--lime)", "/admin/payments"],
+  ["bKash (BDT ৳)", "wallet", "var(--pink)", "/admin/bkash"],
   ["Users", "users", "var(--pink)", "/admin/users"],
   ["Referrals", "star", "var(--cream)", "/admin/referrals"],
   ["All orders", "list", "var(--sky)", "/admin/orders"],
@@ -345,22 +347,21 @@ function AdminHome() {
                     <Icon name="plug" size={20} stroke={1.8} />
                   </span>
                   <div>
-                    <b class="t-headline">Your NotPanel account</b>
+                    <b class="t-headline">Your smm-api-v3 account</b>
                   </div>
                   <span class={`status ${o.npError ? "st-cancel" : "st-done"}`}>{o.npError ? "Error" : "Connected"}</span>
                 </div>
                 <div class="head">
                   <div>
-                    <span>NotPanel balance</span>
+                    <span>API balance</span>
                     <b class="num-m">{o.npBalance !== null ? <Num>{money(o.npBalance)}</Num> : "—"}</b>
                   </div>
-                  <Chip tint label="Top up on notpanel.com" onClick={() => openLink(NP_WALLET)}>
-                    Top up
-                    <Icon name="out" size={14} stroke={2.4} />
+                  <Chip tint label="API settings" onClick={() => navigate("/admin/settings")}>
+                    API settings
                   </Chip>
                 </div>
                 {o.npError ? <Notice tone="error">{o.npError}</Notice> : null}
-                {low ? <Notice tone="warn">Low balance: orders will fail when your NotPanel balance runs out.</Notice> : null}
+                {low ? <Notice tone="warn">Low balance: orders will fail when your API balance runs out.</Notice> : null}
                 {!o.npError && !low ? <span class="t-footnote hint">Every order is paid from this balance.</span> : null}
               </div>
 
@@ -387,7 +388,7 @@ function AdminHome() {
 
               {n ? (
                 <Notice tone="warn" onClick={() => navigate("/admin/prices?q=attention")}>
-                  {plural(n, "service")} {n === 1 ? "is" : "are"} hidden because {n === 1 ? "its" : "their"} fixed price is below NotPanel's cost. <b>Review</b>
+                  {plural(n, "service")} {n === 1 ? "is" : "are"} hidden because {n === 1 ? "its" : "their"} fixed price is below API cost. <b>Review</b>
                 </Notice>
               ) : null}
 
@@ -442,6 +443,28 @@ interface AdminServiceRow {
   enabled: boolean;
 }
 
+const FEATURED_PLATFORMS: { slug: string; name: string }[] = [
+  { slug: "telegram", name: "Telegram" },
+  { slug: "tiktok", name: "TikTok" },
+  { slug: "instagram", name: "Instagram" },
+  { slug: "twitter-x", name: "Twitter / X" },
+  { slug: "youtube", name: "YouTube" },
+  { slug: "facebook", name: "Facebook" },
+  { slug: "whatsapp", name: "WhatsApp" },
+  { slug: "kick", name: "Kick" },
+  { slug: "twitch", name: "Twitch" },
+  { slug: "website-traffic", name: "Website Traffic" },
+  { slug: "spotify", name: "Spotify" },
+  { slug: "soundcloud", name: "SoundCloud" },
+  { slug: "reddit", name: "Reddit" },
+  { slug: "potato-chat", name: "Potato Chat" },
+  { slug: "linkedin", name: "LinkedIn" },
+  { slug: "discord", name: "Discord" },
+  { slug: "roblox", name: "Roblox" },
+  { slug: "rumble", name: "Rumble" },
+  { slug: "substack", name: "Substack" },
+];
+
 const onSale = (x: { enabledServices: number; count: number; enabled: boolean }) => `${num(x.enabledServices)} of ${num(x.count)} on sale${x.enabled ? "" : " · hidden"}`;
 
 function AdminPrices({ q: initialQ }: { q: string }) {
@@ -451,11 +474,44 @@ function AdminPrices({ q: initialQ }: { q: string }) {
   const [markup, setMarkup] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [q, setQ] = useState(attention ? "" : initialQ);
+  const [selPlatform, setSelPlatform] = useState("");
+  const [selCategory, setSelCategory] = useState("");
+  const [selServiceId, setSelServiceId] = useState("");
   const [edit, setEdit] = useState<AdminServiceRow | null>(null);
-  // Search needs 2+ characters; the attention view lists straight away. Pages of 50 via "Show more".
-  const pg = usePaged<AdminServiceRow>(attention ? "/admin/services?attention=1" : q.trim().length >= 2 ? `/admin/services?q=${enc(q.trim())}` : null, attention ? 0 : 300, "offset");
+  const [adding, setAdding] = useState(false);
+
+  const categories = useAsync(
+    () => (attention || !selPlatform ? Promise.resolve([] as AdminCategoryRow[]) : api<AdminCategoryRow[]>(`/admin/categories?platform=${enc(selPlatform)}`)),
+    [selPlatform, attention],
+  );
+
+  const servicesUrl = useMemo(() => {
+    if (attention) return "/admin/services?attention=1";
+    const params = new URLSearchParams();
+    if (q.trim().length >= 2) params.set("q", q.trim());
+    if (selPlatform) params.set("platform", selPlatform);
+    if (selCategory) params.set("category", selCategory);
+    const qs = params.toString();
+    return qs ? `/admin/services?${qs}` : null;
+  }, [attention, q, selPlatform, selCategory]);
+
+  // Search/filter pages of 50 via "Show more".
+  const pg = usePaged<AdminServiceRow>(servicesUrl, q.trim().length >= 2 && !selPlatform && !selCategory ? 300 : 0, "offset");
   const results = pg.items;
   const search = pg.reload;
+
+  const platformChoices = useMemo(() => {
+    const bySlug = new Map<string, AdminPlatformRow>();
+    for (const row of platforms.data ?? []) bySlug.set(row.slug, row);
+    const merged: { slug: string; name: string; row?: AdminPlatformRow }[] = [];
+    for (const fp of FEATURED_PLATFORMS) {
+      const row = bySlug.get(fp.slug);
+      merged.push({ slug: fp.slug, name: row?.name ?? fp.name, row });
+      bySlug.delete(fp.slug);
+    }
+    for (const row of bySlug.values()) merged.push({ slug: row.slug, name: row.name, row });
+    return merged;
+  }, [platforms.data]);
 
   useEffect(() => {
     if (settings.data) setMarkup(settings.data.default_markup_pct);
@@ -477,8 +533,24 @@ function AdminPrices({ q: initialQ }: { q: string }) {
     setSaving(false);
   };
 
+  const selectPlatform = (slug: string) => {
+    setSelPlatform(slug);
+    setSelCategory("");
+    setSelServiceId("");
+  };
+
+  const selectStyle = {
+    width: "100%",
+    background: "var(--surface-2, #181a20)",
+    color: "var(--text, #fff)",
+    border: "1px solid var(--border, rgba(255,255,255,0.12))",
+    borderRadius: "12px",
+    padding: "10px 12px",
+    fontSize: "14px",
+  } as const;
+
   const list =
-    attention || results ? (
+    attention || servicesUrl ? (
       <Section header={attention ? undefined : "Services"}>
         {results ? (
           <>
@@ -488,8 +560,11 @@ function AdminPrices({ q: initialQ }: { q: string }) {
               onChanged={search}
               empty={
                 attention
-                  ? { title: "Nothing needs attention", body: "Every fixed price is above NotPanel's cost." }
-                  : { title: `No services match “${q.trim()}”`, body: "Try another name or a service ID." }
+                  ? { title: "Nothing needs attention", body: "Every fixed price is above API cost." }
+                  : {
+                      title: q.trim() ? `No services match “${q.trim()}”` : "No services found",
+                      body: "Sync services first or choose another platform/category.",
+                    }
               }
             />
             <ShowMore next={pg.next} busy={pg.busy} onClick={pg.more} />
@@ -501,8 +576,8 @@ function AdminPrices({ q: initialQ }: { q: string }) {
         )}
       </Section>
     ) : (
-      <Section header="Platforms">
-        <Loader res={platforms} skeleton={<SkeletonList rows={6} lead="logo" />}>
+      <Section header="Synced platforms">
+        <Loader res={platforms} skeleton={<SkeletonList rows={4} lead="logo" />}>
           {(rows) =>
             rows.length ? (
               <List stagger>
@@ -518,7 +593,7 @@ function AdminPrices({ q: initialQ }: { q: string }) {
                 ))}
               </List>
             ) : (
-              <EmptyState compact art="search" title="No platforms yet" body="They appear after the first price sync." />
+              <EmptyState compact art="search" title="No platforms synced yet" body="Connect your API in Settings & connection and run a sync." />
             )
           }
         </Loader>
@@ -529,10 +604,176 @@ function AdminPrices({ q: initialQ }: { q: string }) {
     <Page
       back="/admin"
       title={attention ? "Hidden services" : "Services & prices"}
-      sub={attention ? "Their fixed price is below NotPanel's cost. Tap one to change its price." : "Sell price = NotPanel cost + markup"}
+      sub={attention ? "Their fixed price is below API cost. Tap one to change its price." : "Sell price = API cost + markup"}
       main={dirty ? { text: `Save markup ${pct(markup!)}`, onClick: save, progress: saving } : null}
-      overlay={edit ? <ServiceEditSheet s={edit} onClose={() => setEdit(null)} onSaved={() => (setEdit(null), search())} /> : null}
+      overlay={
+        adding ? (
+          <AddServiceSheet
+            initialPlatform={selPlatform || "twitter-x"}
+            onClose={() => setAdding(false)}
+            onAdded={() => {
+              setAdding(false);
+              platforms.reload();
+              categories.reload();
+              if (servicesUrl) search();
+              invalidate();
+            }}
+          />
+        ) : edit ? (
+          <ServiceEditSheet s={edit} onClose={() => setEdit(null)} onSaved={() => (setEdit(null), search())} />
+        ) : null
+      }
     >
+      {!attention ? (
+        <Section
+          header="Choose platform"
+          footer="Tap any platform to filter services below, or tap + Add service to add a service manually for any platform (X, TikTok, YouTube, etc.)."
+        >
+          <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: "8px" }}>
+            <button type="button" class="btn sm" onClick={() => setAdding(true)}>
+              + Add service
+            </button>
+          </div>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fill, minmax(128px, 1fr))",
+              gap: "8px",
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => selectPlatform("")}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+                padding: "10px 12px",
+                borderRadius: "12px",
+                border: selPlatform === "" ? "1.5px solid var(--accent, #2457ff)" : "1px solid var(--border, rgba(255,255,255,0.1))",
+                background: selPlatform === "" ? "rgba(36,87,255,0.16)" : "var(--surface-2, #181a20)",
+                color: "var(--text, #fff)",
+                fontWeight: 600,
+                fontSize: "13px",
+                textAlign: "left",
+                cursor: "pointer",
+              }}
+            >
+              <span
+                style={{
+                  width: "26px",
+                  height: "26px",
+                  borderRadius: "8px",
+                  display: "grid",
+                  placeItems: "center",
+                  background: "rgba(255,255,255,0.08)",
+                  flexShrink: 0,
+                }}
+              >
+                <Icon name="globe" size={16} />
+              </span>
+              <span class="ellipsis">All platforms</span>
+            </button>
+            {platformChoices.map((p) => {
+              const active = selPlatform === p.slug;
+              return (
+                <button
+                  key={p.slug}
+                  type="button"
+                  onClick={() => selectPlatform(p.slug)}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "8px",
+                    padding: "10px 12px",
+                    borderRadius: "12px",
+                    border: active ? "1.5px solid var(--accent, #2457ff)" : "1px solid var(--border, rgba(255,255,255,0.1))",
+                    background: active ? "rgba(36,87,255,0.16)" : "var(--surface-2, #181a20)",
+                    color: "var(--text, #fff)",
+                    fontWeight: 500,
+                    fontSize: "13px",
+                    textAlign: "left",
+                    cursor: "pointer",
+                  }}
+                >
+                  <PlatformLogo slug={p.slug} size={26} radius={8} />
+                  <span class="ellipsis">{p.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        </Section>
+      ) : null}
+
+      {!attention ? (
+        <Section header="Find a service">
+          <div
+            class="card"
+            style={{
+              display: "grid",
+              gap: "12px",
+              padding: "14px",
+            }}
+          >
+            <SearchField value={q} onInput={setQ} placeholder="Search by service name or ID" />
+            <div class="grid2" style={{ gap: "10px" }}>
+              <label style={{ display: "grid", gap: "6px", fontSize: "12px", fontWeight: 600 }}>
+                <span>Platform</span>
+                <select value={selPlatform} onChange={(e) => selectPlatform(e.currentTarget.value)} style={selectStyle}>
+                  <option value="">All platforms</option>
+                  {platformChoices.map((p) => (
+                    <option key={p.slug} value={p.slug}>
+                      {p.name}
+                      {p.row ? ` (${p.row.count})` : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label style={{ display: "grid", gap: "6px", fontSize: "12px", fontWeight: 600 }}>
+                <span>Category</span>
+                <select
+                  value={selCategory}
+                  disabled={!selPlatform || !(categories.data?.length)}
+                  onChange={(e) => {
+                    setSelCategory(e.currentTarget.value);
+                    setSelServiceId("");
+                  }}
+                  style={selectStyle}
+                >
+                  <option value="">All categories</option>
+                  {(categories.data ?? []).map((c) => (
+                    <option key={c.name} value={c.name}>
+                      {c.name} ({c.count})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <label style={{ display: "grid", gap: "6px", fontSize: "12px", fontWeight: 600 }}>
+              <span>Service</span>
+              <select
+                value={selServiceId}
+                disabled={!(results?.length)}
+                onChange={(e) => {
+                  const id = e.currentTarget.value;
+                  setSelServiceId(id);
+                  const found = results?.find((item) => String(item.id) === id);
+                  if (found) setEdit(found);
+                }}
+                style={selectStyle}
+              >
+                <option value="">{results?.length ? "Select a service" : "No services available yet"}</option>
+                {(results ?? []).map((item) => (
+                  <option key={item.id} value={String(item.id)}>
+                    #{item.id} · {item.customName || item.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        </Section>
+      ) : null}
+
       {!attention ? (
         <Section
           header="Default markup"
@@ -547,13 +788,20 @@ function AdminPrices({ q: initialQ }: { q: string }) {
           {settings.error ? (
             <ErrorState compact error={settings.error} onRetry={settings.reload} />
           ) : markup !== null ? (
-            <MarkupEditor class="rise" value={markup} onChange={setMarkup} />
+            <>
+              <MarkupEditor class="rise" value={markup} onChange={setMarkup} />
+              {dirty ? (
+                <button type="button" class="btn sm" disabled={saving} aria-busy={saving ? "true" : undefined} onClick={save}>
+                  {saving ? <span class="spin" aria-hidden="true" /> : null}
+                  Save markup {pct(markup)}
+                </button>
+              ) : null}
+            </>
           ) : (
             <Skeleton h={156} radius={20} />
           )}
         </Section>
       ) : null}
-      {!attention ? <SearchField value={q} onInput={setQ} placeholder="Find a service by name or ID" /> : null}
       {list}
     </Page>
   );
@@ -657,7 +905,7 @@ function AdminPlatform({ platform }: { platform: string }) {
       {ruleErr ? (
         <ErrorState compact error={ruleErr} onRetry={() => (platforms.reload(), settings.reload())} />
       ) : platforms.data && !p ? (
-        <Notice tone="warn">This platform is no longer in the NotPanel catalog.</Notice>
+        <Notice tone="warn">This platform is no longer in the API catalog.</Notice>
       ) : (
         rule.body
       )}
@@ -708,7 +956,7 @@ function AdminCategory({ platform, category }: { platform: string; category: str
       {ruleErr ? (
         <ErrorState compact error={ruleErr} onRetry={() => (cats.reload(), settings.reload())} />
       ) : cats.data && !c ? (
-        <Notice tone="warn">This category is no longer in the NotPanel catalog.</Notice>
+        <Notice tone="warn">This category is no longer in the API catalog.</Notice>
       ) : (
         rule.body
       )}
@@ -805,6 +1053,148 @@ function AdminServiceList({ items, onEdit, onChanged, empty }: { items: AdminSer
   );
 }
 
+const CATEGORY_PRESETS: Record<string, string[]> = {
+  instagram: ["Instagram Followers", "Instagram Likes", "Instagram Views", "Instagram Comments", "Instagram Reels Views", "Instagram Story Views"],
+  telegram: ["Telegram Members", "Telegram Views", "Telegram Reactions", "Telegram Comments", "Telegram Shares"],
+  tiktok: ["TikTok Followers", "TikTok Likes", "TikTok Views", "TikTok Comments", "TikTok Shares"],
+  youtube: ["YouTube Views", "YouTube Subscribers", "YouTube Likes", "YouTube Comments", "YouTube Watch Hours"],
+  "twitter-x": ["X Followers", "X Likes", "X Retweets", "X Views", "X Comments"],
+  facebook: ["Facebook Followers", "Facebook Likes", "Facebook Views", "Facebook Comments", "Facebook Shares"],
+  spotify: ["Spotify Plays", "Spotify Followers", "Spotify Monthly Listeners"],
+  whatsapp: ["WhatsApp Channel Members", "WhatsApp Reactions"],
+  discord: ["Discord Members", "Discord Online Members"],
+};
+
+function AddServiceSheet({
+  initialPlatform,
+  onClose,
+  onAdded,
+}: {
+  initialPlatform: string;
+  onClose: () => void;
+  onAdded: () => void;
+}) {
+  const [platform, setPlatform] = useState(initialPlatform || "twitter-x");
+  const [category, setCategory] = useState("");
+  const [name, setName] = useState("");
+  const [rateUsd, setRateUsd] = useState("1.50");
+  const [min, setMin] = useState("100");
+  const [max, setMax] = useState("10000");
+  const [markupPct, setMarkupPct] = useState("");
+  const [serviceId, setServiceId] = useState("");
+  const [refill, setRefill] = useState(true);
+  const [cancel, setCancel] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const selectStyle = {
+    width: "100%",
+    background: "var(--surface-2, #181a20)",
+    color: "var(--text, #fff)",
+    border: "1px solid var(--border, rgba(255,255,255,0.12))",
+    borderRadius: "12px",
+    padding: "10px 12px",
+    fontSize: "14px",
+  } as const;
+
+  const submit = async () => {
+    if (!category.trim()) return void setErr("Enter a category (e.g. X Followers).");
+    if (!name.trim()) return void setErr("Enter a service name.");
+    const r = Number(rateUsd);
+    if (!Number.isFinite(r) || r <= 0) return void setErr("Rate per 1,000 (USD) must be above 0.");
+    const minN = Math.floor(Number(min));
+    const maxN = Math.floor(Number(max));
+    if (!Number.isInteger(minN) || minN < 1 || !Number.isInteger(maxN) || maxN < minN) return void setErr("Enter valid Min and Max quantities.");
+    setBusy(true);
+    setErr(null);
+    try {
+      await api("/admin/services", {
+        body: {
+          ...(serviceId.trim() ? { id: Number(serviceId.trim()) } : {}),
+          platform,
+          category: category.trim(),
+          name: name.trim(),
+          rate_usd: r,
+          min: minN,
+          max: maxN,
+          markup_pct: markupPct.trim() ? Number(markupPct.trim()) : null,
+          refill,
+          cancel,
+          enabled: true,
+        },
+      });
+      toast("Service added", "ok");
+      onAdded();
+    } catch (e) {
+      if (e instanceof ApiError && typeof e.details?.message === "string") setErr(e.details.message);
+      else fail(e);
+      setBusy(false);
+    }
+  };
+
+  const presets = CATEGORY_PRESETS[platform] ?? [];
+
+  return (
+    <Sheet title="Add service" sub="Add a service to any platform directly from Admin" onClose={onClose}>
+      <label style={{ display: "grid", gap: "6px", fontSize: "12px", fontWeight: 600 }}>
+        <span>Platform</span>
+        <select value={platform} onChange={(e) => setPlatform(e.currentTarget.value)} style={selectStyle}>
+          {FEATURED_PLATFORMS.map((p) => (
+            <option key={p.slug} value={p.slug}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {presets.length ? (
+        <div class="chips scroll" role="group" aria-label="Quick category presets">
+          {presets.map((c) => (
+            <Chip
+              key={c}
+              selected={category === c}
+              onClick={() => {
+                setCategory(c);
+                if (!name.trim()) setName(`${c} - Standard`);
+                setErr(null);
+              }}
+            >
+              {c}
+            </Chip>
+          ))}
+        </div>
+      ) : null}
+      <Field id="add-svc-cat" label="Category" placeholder="e.g. Instagram Likes" value={category} onInput={(v) => (setCategory(v), setErr(null))} />
+      <Field id="add-svc-name" label="Service name" placeholder="e.g. X Followers - Real" value={name} onInput={(v) => (setName(v), setErr(null))} />
+      <div class="grid2" style={{ gap: "10px" }}>
+        <Field id="add-svc-rate" label="Cost per 1K ($)" inputMode="decimal" dir="ltr" value={rateUsd} onInput={(v) => setRateUsd(v.replace(/[^\d.]/g, ""))} />
+        <Field id="add-svc-markup" label="Markup % (optional)" inputMode="decimal" dir="ltr" placeholder="Default" value={markupPct} onInput={(v) => setMarkupPct(v.replace(/[^\d.]/g, ""))} />
+      </div>
+      <div class="grid2" style={{ gap: "10px" }}>
+        <Field id="add-svc-min" label="Min qty" inputMode="numeric" dir="ltr" value={min} onInput={(v) => setMin(v.replace(/\D/g, ""))} />
+        <Field id="add-svc-max" label="Max qty" inputMode="numeric" dir="ltr" value={max} onInput={(v) => setMax(v.replace(/\D/g, ""))} />
+      </div>
+      <Field
+        id="add-svc-id"
+        label="External / API service ID (optional)"
+        inputMode="numeric"
+        dir="ltr"
+        placeholder="Auto if empty"
+        value={serviceId}
+        onInput={(v) => setServiceId(v.replace(/\D/g, ""))}
+        error={err}
+      />
+      <List>
+        <Row toggle={{ on: refill, onChange: setRefill }} title="Refill supported" />
+        <Row toggle={{ on: cancel, onChange: setCancel }} title="Cancel supported" />
+      </List>
+      <button type="button" class="btn sm" disabled={busy} onClick={submit}>
+        {busy ? <span class="spin" aria-hidden="true" /> : null}
+        Add service
+      </button>
+    </Sheet>
+  );
+}
+
 function ServiceEditSheet({ s, onClose, onSaved }: { s: AdminServiceRow; onClose: () => void; onSaved: () => void }) {
   const [mode, setMode] = useState<"inherit" | "markup" | "fixed">(s.fixedRate !== null ? "fixed" : s.markupPct !== null ? "markup" : "inherit");
   const [markup, setMarkup] = useState(s.markupPct ?? s.markup);
@@ -860,7 +1250,7 @@ function ServiceEditSheet({ s, onClose, onSaved }: { s: AdminServiceRow; onClose
       }
     >
       <dl class="card">
-        <Kv label="NotPanel cost">
+        <Kv label="API cost">
           <Num>{money(s.cost)}</Num> per 1K{diff ? <> · {diff}</> : null}
         </Kv>
         <Kv label="Sells now">
@@ -870,7 +1260,7 @@ function ServiceEditSheet({ s, onClose, onSaved }: { s: AdminServiceRow; onClose
           (≈ <Num>{money(s.sell)}</Num>)
         </Kv>
       </dl>
-      <Field id="svc-name" label="Name shown to customers" value={name} onInput={setName} placeholder={s.name} help="Leave empty to use NotPanel's name." />
+      <Field id="svc-name" label="Name shown to customers" value={name} onInput={setName} placeholder={s.name} help="Leave empty to use the API service name." />
       <Section header="Price">
         <Seg
           label="Price"
@@ -905,7 +1295,7 @@ function ServiceEditSheet({ s, onClose, onSaved }: { s: AdminServiceRow; onClose
           ) : null
         ) : preview < s.cost ? (
           <Notice tone="error">
-            <Num>{starsText(previewStars)}</Num> (≈ <Num>{money(preview)}</Num>) per 1K is below NotPanel's cost of <Num>{money(s.cost)}</Num>. The service will be hidden from customers.
+            <Num>{starsText(previewStars)}</Num> (≈ <Num>{money(preview)}</Num>) per 1K is below API cost of <Num>{money(s.cost)}</Num>. The service will be hidden from customers.
           </Notice>
         ) : (
           <p class="note">
@@ -935,7 +1325,7 @@ function AdminChanges() {
   const pg = usePaged<PriceChange>(`/admin/price-changes?q=${enc(q.trim())}`, q ? 300 : 0);
   const list = pg.items;
   return (
-    <Page back="/admin" title="Price changes" sub="NotPanel cost changes found by the automatic sync">
+    <Page back="/admin" title="Price changes" sub="API cost changes found by the automatic sync">
       <SearchField value={q} onInput={setQ} placeholder="Service name or ID" />
       {pg.err && !list ? (
         <ErrorState error={pg.err} onRetry={pg.reload} />
@@ -978,6 +1368,117 @@ function AdminChanges() {
       ) : (
         <EmptyState compact art="search" title="No price changes yet" body="They appear here after each sync." />
       )}
+    </Page>
+  );
+}
+
+// ---------------- bKash (BDT ৳) ----------------
+
+interface BkashTxRow {
+  id: number;
+  user_id: number;
+  first_name: string | null;
+  username: string | null;
+  amount_bdt: number;
+  amount_usd: number;
+  bdt_per_usd: number;
+  mode: string;
+  status: string;
+  trx_id: string | null;
+  sender_number: string | null;
+  note: string | null;
+  created_at: number;
+  paid_at: number | null;
+}
+
+const BKASH_FILTERS: [string, string][] = [
+  ["", "All"],
+  ["pending", "Pending"],
+  ["paid", "Paid"],
+  ["rejected", "Rejected"],
+  ["failed", "Failed"],
+];
+
+function AdminBkash() {
+  const [status, setStatus] = useState("pending");
+  const [q, setQ] = useState("");
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const res = useAsync(() => api<{ items: BkashTxRow[] }>(`/admin/bkash?status=${enc(status)}&q=${enc(q.trim())}`), [status, q]);
+
+  const act = async (id: number, action: "approve" | "reject") => {
+    if (busyId !== null) return;
+    if (action === "reject" && !(await confirmDialog(`Reject bKash payment #${id}?`, "Reject", "Cancel", true))) return;
+    setBusyId(id);
+    try {
+      await api(`/admin/bkash/${id}/${action}`, { method: "POST", body: {} });
+      toast(action === "approve" ? `Payment #${id} approved & credited` : `Payment #${id} rejected`, "ok");
+      res.reload();
+    } catch (e) {
+      fail(e);
+    }
+    setBusyId(null);
+  };
+
+  return (
+    <Page back="/admin" title="bKash (BDT ৳)" sub="Approve or reject bKash top-up transactions">
+      <div class="chips scroll" role="group" aria-label="Filter bKash payments">
+        {BKASH_FILTERS.map(([v, l]) => (
+          <Chip key={v} selected={status === v} onClick={() => setStatus(v)}>
+            {l}
+          </Chip>
+        ))}
+      </div>
+      <SearchField value={q} onInput={setQ} placeholder="TrxID, phone number, user ID or #" />
+      <div style={{ display: "flex", justifyContent: "flex-end" }}>
+        <a href="#/admin/settings" class="btn sm soft">
+          bKash settings
+        </a>
+      </div>
+      <Loader res={res} skeleton={<SkeletonList rows={5} lead="none" />}>
+        {({ items }) =>
+          items.length ? (
+            <List stagger>
+              {items.map((r) => (
+                <Row
+                  key={r.id}
+                  wrap
+                  title={
+                    <>
+                      <Num>৳{r.amount_bdt}</Num> · <Num>{money(r.amount_usd)}</Num>
+                    </>
+                  }
+                  meta={
+                    <>
+                      #{r.id} · {r.first_name ?? `User ${r.user_id}`}
+                      {r.username ? ` @${r.username}` : ""} (ID {r.user_id})
+                      <br />
+                      {r.trx_id ? `TrxID: ${r.trx_id}` : `Mode: ${r.mode}`}
+                      {r.sender_number ? ` · ${r.sender_number}` : ""} · {dateTime(r.created_at)}
+                      {r.note ? ` · ${r.note}` : ""}
+                    </>
+                  }
+                  control={
+                    r.status === "pending" ? (
+                      <div style={{ display: "flex", gap: "6px" }}>
+                        <Chip tint disabled={busyId === r.id} onClick={() => act(r.id, "approve")}>
+                          Approve
+                        </Chip>
+                        <Chip disabled={busyId === r.id} onClick={() => act(r.id, "reject")}>
+                          Reject
+                        </Chip>
+                      </div>
+                    ) : (
+                      <span class={`status ${r.status === "paid" ? "st-done" : "st-cancel"}`}>{r.status}</span>
+                    )
+                  }
+                />
+              ))}
+            </List>
+          ) : (
+            <EmptyState compact art="search" title="No bKash transactions" body="Switch filter or enable bKash in Settings." />
+          )
+        }
+      </Loader>
     </Page>
   );
 }
@@ -1321,11 +1822,52 @@ const fullName = (u: UserRow) => `${u.first_name} ${u.last_name}`.trim() || `Use
 function AdminUsers() {
   const [q, setQ] = useState("");
   const [sel, setSel] = useState<UserRow | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [owners, setOwners] = useState<Owners>({ env: [], added: [] });
   const pg = usePaged<UserRow>(`/admin/users?q=${enc(q.trim())}`, q ? 300 : 0);
   const list = pg.items;
+
+  useEffect(() => {
+    api<{ owners?: Owners }>("/admin/settings").then((d) => {
+      if (d.owners) setOwners(d.owners);
+    }, () => undefined);
+  }, []);
+
+  const isUserAdmin = (id: number) => owners.env.includes(id) || owners.added.includes(id);
+
   return (
-    <Page back="/admin" title="Users" overlay={sel ? <UserSheet u={sel} onClose={() => setSel(null)} onSaved={() => (setSel(null), pg.reload())} onChanged={pg.reload} /> : null}>
-      <SearchField value={q} onInput={setQ} placeholder="Name, @username or Telegram ID" />
+    <Page
+      back="/admin"
+      title="Users"
+      overlay={
+        adding ? (
+          <AddUserSheet
+            onClose={() => setAdding(false)}
+            onAdded={() => {
+              setAdding(false);
+              pg.reload();
+            }}
+          />
+        ) : sel ? (
+          <UserSheet
+            u={sel}
+            owners={owners}
+            onOwnersChanged={setOwners}
+            onClose={() => setSel(null)}
+            onSaved={() => (setSel(null), pg.reload())}
+            onChanged={pg.reload}
+          />
+        ) : null
+      }
+    >
+      <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+        <div style={{ flex: 1 }}>
+          <SearchField value={q} onInput={setQ} placeholder="Name, @username or Telegram ID" />
+        </div>
+        <button type="button" class="btn sm soft" onClick={() => setAdding(true)}>
+          + Add user
+        </button>
+      </div>
       {pg.err && !list ? (
         <ErrorState error={pg.err} onRetry={pg.reload} />
       ) : !list ? (
@@ -1337,7 +1879,7 @@ function AdminUsers() {
               <Row
                 key={u.id}
                 title={fullName(u)}
-                meta={`${u.username ? `@${u.username} · ` : ""}ID ${u.id} · ${plural(u.orders, "order")} · paid ${balStars(u.paid)}${u.banned ? " · blocked" : ""}`}
+                meta={`${u.username ? `@${u.username} · ` : ""}ID ${u.id}${isUserAdmin(u.id) ? " · admin" : ""} · ${plural(u.orders, "order")} · paid ${balStars(u.paid)}${u.banned ? " · blocked" : ""}`}
                 value={<Num>{balStars(u.balance)}</Num>}
                 onClick={() => setSel(u)}
               />
@@ -1352,12 +1894,108 @@ function AdminUsers() {
   );
 }
 
-function UserSheet({ u, onClose, onSaved, onChanged }: { u: UserRow; onClose: () => void; onSaved: () => void; onChanged: () => void }) {
+function AddUserSheet({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }) {
+  const [id, setId] = useState("");
+  const [firstName, setFirstName] = useState("");
+  const [username, setUsername] = useState("");
+  const [stars, setStars] = useState("");
+  const [note, setNote] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async () => {
+    const uid = Number(id.trim());
+    if (!Number.isSafeInteger(uid) || uid <= 0) {
+      haptic.error();
+      setErr("Enter a valid positive Telegram user ID.");
+      return;
+    }
+    const bal = stars.trim() ? Number(stars.trim()) : 0;
+    if (!Number.isInteger(bal) || bal < 0) {
+      haptic.error();
+      setErr("Starting balance must be a whole number of Stars.");
+      return;
+    }
+    setBusy(true);
+    setErr(null);
+    try {
+      await api("/admin/users", {
+        body: {
+          id: uid,
+          first_name: firstName.trim(),
+          username: username.trim().replace(/^@/, ""),
+          balance_stars: bal,
+          note: note.trim(),
+        },
+      });
+      toast("User added", "ok");
+      onAdded();
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "USER_EXISTS") setErr("That user ID already exists.");
+      else fail(e);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Sheet title="Add user" sub="Create a user entry manually by Telegram ID" onClose={onClose}>
+      <Field
+        id="add-user-id"
+        label="Telegram user ID"
+        inputMode="numeric"
+        dir="ltr"
+        placeholder="e.g. 123456789"
+        value={id}
+        error={err}
+        onInput={(v) => {
+          setId(v.replace(/\D/g, ""));
+          setErr(null);
+        }}
+      />
+      <Field id="add-user-name" label="First name (optional)" value={firstName} onInput={setFirstName} placeholder="Name" />
+      <Field id="add-user-username" label="Username (optional)" dir="ltr" value={username} onInput={setUsername} placeholder="@username" />
+      <Field
+        id="add-user-stars"
+        label="Starting balance in Stars (optional)"
+        lead="⭐"
+        inputMode="numeric"
+        dir="ltr"
+        placeholder="0"
+        value={stars}
+        onInput={(v) => setStars(v.replace(/\D/g, ""))}
+      />
+      <Field id="add-user-note" label="Note (optional)" value={note} onInput={setNote} placeholder="Reason / reference" />
+      <button type="button" class="btn sm" disabled={busy || !id.trim()} onClick={submit}>
+        {busy ? <span class="spin" aria-hidden="true" /> : null}
+        Add user
+      </button>
+    </Sheet>
+  );
+}
+
+function UserSheet({
+  u,
+  owners,
+  onOwnersChanged,
+  onClose,
+  onSaved,
+  onChanged,
+}: {
+  u: UserRow;
+  owners: Owners;
+  onOwnersChanged: (o: Owners) => void;
+  onClose: () => void;
+  onSaved: () => void;
+  onChanged: () => void;
+}) {
   const name = fullName(u);
   const [amount, setAmount] = useState("");
+  const [note, setNote] = useState("");
   const [amountErr, setAmountErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [blocked, setBlocked] = useState(!!u.banned);
+  const isEnvOwner = owners.env.includes(u.id);
+  const [isAdmin, setIsAdmin] = useState(isEnvOwner || owners.added.includes(u.id));
   const adjust = async (sign: 1 | -1) => {
     const v = Number(amount);
     if (!Number.isInteger(v) || !(v > 0)) {
@@ -1367,13 +2005,29 @@ function UserSheet({ u, onClose, onSaved, onChanged }: { u: UserRow; onClose: ()
     }
     setBusy(true);
     try {
-      await api(`/admin/users/${u.id}/balance`, { body: { amount: sign * v, note: "admin" } });
+      await api(`/admin/users/${u.id}/balance`, { body: { amount: sign * v, note: note.trim() || "admin" } });
       const stars = starsText(v);
       toast(sign > 0 ? `Added ${stars} to ${name}` : `Removed ${stars} from ${name}`, "ok");
       onSaved();
     } catch (e) {
       fail(e);
       setBusy(false);
+    }
+  };
+  const toggleAdmin = async (v: boolean) => {
+    if (isEnvOwner) {
+      toast("This admin is fixed in OWNER_IDS on the host.", "error");
+      return;
+    }
+    setIsAdmin(v);
+    try {
+      const r = await api<{ ok: boolean; owners: Owners }>(`/admin/users/${u.id}/admin`, { body: { admin: v } });
+      onOwnersChanged(r.owners);
+      toast(v ? `${name} is now an admin` : `Removed admin from ${name}`, "ok");
+      onChanged();
+    } catch (e) {
+      setIsAdmin(!v);
+      fail(e);
     }
   };
   const block = async (v: boolean) => {
@@ -1421,6 +2075,7 @@ function UserSheet({ u, onClose, onSaved, onChanged }: { u: UserRow; onClose: ()
           setAmountErr(null);
         }}
       />
+      <Field id="user-adjust-note" label="Note (optional)" placeholder="e.g. bonus / refund" value={note} onInput={setNote} />
       <div class="grid2">
         <button type="button" class="btn sm danger" disabled={busy} onClick={() => adjust(-1)}>
           Remove
@@ -1430,6 +2085,11 @@ function UserSheet({ u, onClose, onSaved, onChanged }: { u: UserRow; onClose: ()
         </button>
       </div>
       <List>
+        <Row
+          toggle={{ on: isAdmin, onChange: toggleAdmin }}
+          title="Admin access"
+          meta={isEnvOwner ? "Set on the host (OWNER_IDS)" : "Can manage API, pricing, users and settings"}
+        />
         <Row toggle={{ on: blocked, onChange: block }} title="Block this user" meta="Blocked users can't open the app" />
       </List>
     </Sheet>
@@ -1471,7 +2131,7 @@ function AdminOrders() {
           </Chip>
         ))}
       </div>
-      <SearchField value={q} onInput={setQ} placeholder="Order #, NotPanel #, user ID or link" />
+      <SearchField value={q} onInput={setQ} placeholder="Order #, API #, user ID or link" />
       {pg.err ? (
         <ErrorState error={pg.err} onRetry={pg.reload} />
       ) : !list ? (
@@ -1493,7 +2153,7 @@ function AdminOrders() {
                       {o.npOrderId ? (
                         <>
                           {" "}
-                          · NotPanel <Num>#{o.npOrderId}</Num>
+                          · API <Num>#{o.npOrderId}</Num>
                         </>
                       ) : null}{" "}
                       · {o.userName}
@@ -1530,6 +2190,18 @@ interface AdminSettingsData {
   stars_per_usd: number;
   min_topup_stars: number;
   max_topup_stars: number;
+  bkash_enabled: number;
+  bdt_per_usd: number;
+  min_topup_bdt: number;
+  max_topup_bdt: number;
+  bkash_mode: "trx" | "checkout";
+  bkash_number: string;
+  bkash_auto_approve: number;
+  bkash_sandbox: number;
+  bkash_app_key: string;
+  bkash_app_secret: string;
+  bkash_username: string;
+  bkash_password: string;
   sync_enabled: number;
   sync_every_hours: number;
   auto_enable_new: number;
@@ -1551,6 +2223,9 @@ interface AdminSettingsData {
   bot_username: string;
   key_hint: string | null;
   notpanel_key_source?: "env" | "saved";
+  api_url?: string;
+  api_url_saved?: string;
+  api_url_source?: "env" | "saved" | "default";
   owners?: Owners;
 }
 
@@ -1588,7 +2263,7 @@ function settingProblem(key: string, v: AdminSettingsData): string | null {
   }
 }
 
-type NumKey = "stars_per_usd" | "min_topup_stars" | "max_topup_stars" | "low_balance" | "referral_reward_stars" | "referral_daily_cap";
+type NumKey = "default_markup_pct" | "stars_per_usd" | "min_topup_stars" | "max_topup_stars" | "bdt_per_usd" | "min_topup_bdt" | "max_topup_bdt" | "low_balance" | "referral_reward_stars" | "referral_daily_cap";
 const USD_KEYS: NumKey[] = ["low_balance"];
 
 function AdminSettings() {
@@ -1643,10 +2318,11 @@ function AdminSettings() {
     setSyncing(true);
     try {
       const r = await api<{ running: boolean }>("/admin/sync", { method: "POST" });
-      toast(r.running ? "Sync started. It runs in the background for about 20 minutes." : "Sync queued");
+      toast(r.running ? "Sync started. It runs in the background." : "Sync complete!", "ok");
       res.reload();
     } catch (e) {
-      fail(e);
+      if (e instanceof ApiError && typeof e.details?.message === "string") toast(`Sync failed: ${e.details.message}`, "error");
+      else fail(e);
     }
     setSyncing(false);
   };
@@ -1669,8 +2345,8 @@ function AdminSettings() {
       const r = await api<{ bot: string; notpanelWebhook: true | string }>("/admin/connect", { method: "POST" });
       // Command menu, About text and description in every language, in batches
       for (let batch: number | null = 0; batch !== null; ) batch = (await api<{ next: number | null }>(`/admin/bot-texts/${batch}`, { method: "POST" })).next;
-      if (r.notpanelWebhook === true) toast(`Connected @${r.bot} and NotPanel updates`, "ok");
-      else toast(`Bot connected; NotPanel webhook: ${r.notpanelWebhook}`);
+      if (r.notpanelWebhook === true) toast(`Connected @${r.bot} and API updates`, "ok");
+      else toast(`Bot connected; API webhook: ${r.notpanelWebhook}`);
       res.reload();
     } catch (e) {
       fail(e);
@@ -1702,7 +2378,7 @@ function AdminSettings() {
 
   const sum = s?.last_sync_summary;
   const lastLine = s?.last_sync_at
-    ? `Last: ${dateTime(s.last_sync_at)}${sum?.error ? " · failed" : sum?.unchanged ? " · no changes" : sum ? ` · ${plural(sum.total, "service")}` : ""}`
+    ? `Last: ${dateTime(s.last_sync_at)}${sum?.error ? ` · ${sum.error}` : sum?.unchanged ? " · no changes" : sum ? ` · ${plural(sum.total, "service")}` : ""}`
     : "Never synced";
 
   return (
@@ -1718,8 +2394,33 @@ function AdminSettings() {
         )
       ) : (
         <>
+          {dirty ? (
+            <Section>
+              <Notice tone="warn">You have unsaved settings changes.</Notice>
+              <div class="grid2">
+                <button
+                  type="button"
+                  class="btn sm soft"
+                  disabled={busy}
+                  onClick={() => {
+                    setDraft({});
+                    setTexts({});
+                  }}
+                >
+                  Discard
+                </button>
+                <button type="button" class="btn sm" disabled={busy} aria-busy={busy ? "true" : undefined} onClick={save}>
+                  {busy ? <span class="spin" aria-hidden="true" /> : null}
+                  Save settings
+                </button>
+              </div>
+            </Section>
+          ) : null}
           <Section header="Telegram Stars" footer="Telegram pays out roughly $0.013 per Star, so 77 Stars per $1 is about break-even. Your markup is the profit. Top-ups are whole Stars, at most 10,000 per payment (Telegram's limit). Money is kept in USD; Stars are only how users see it. Changing the rate re-prices everything: every price, balance and past amount is shown at the new rate (100 ⭐ bought at 77 shows as 130 ⭐ at 100).">
             <dl class="card">
+              <Kv label="Default markup (%)" id="set-markup">
+                <Num>{numInput("default_markup_pct", "set-markup")} %</Num>
+              </Kv>
               <Kv label="Stars per $1 (sets prices)" id="set-stars">
                 {numInput("stars_per_usd", "set-stars")}
               </Kv>
@@ -1736,16 +2437,81 @@ function AdminSettings() {
             </dl>
           </Section>
 
+          <Section
+            header="bKash (Bangla Taka ৳)"
+            footer="Enable bKash so users can add funds in BDT (৳) alongside Telegram Stars. Use 'Send Money + TrxID' for personal/merchant numbers or 'Auto Checkout API' for automatic bKash Tokenized Checkout."
+          >
+            <List>
+              <Row
+                toggle={{ on: !!s.bkash_enabled, onChange: (v) => set("bkash_enabled", v ? 1 : 0) }}
+                wrap
+                title="Enable bKash (BDT ৳) payments"
+                meta="Shows the bKash tab on the Add funds screen"
+              />
+              <Row
+                toggle={{ on: !!s.bkash_auto_approve, onChange: (v) => set("bkash_auto_approve", v ? 1 : 0) }}
+                wrap
+                title="Auto-approve TrxID submissions"
+                meta="Off (recommended): approve pending TrxIDs in Admin → bKash"
+              />
+            </List>
+            <dl class="card">
+              <Kv label="BDT per $1" id="set-bdt-rate">
+                <Num>৳ {numInput("bdt_per_usd", "set-bdt-rate")}</Num>
+              </Kv>
+              <Kv label="Smallest top-up (৳)" id="set-bdt-min">
+                <Num>৳ {numInput("min_topup_bdt", "set-bdt-min")}</Num>
+              </Kv>
+              <Kv label="Largest top-up (৳)" id="set-bdt-max">
+                <Num>৳ {numInput("max_topup_bdt", "set-bdt-max")}</Num>
+              </Kv>
+            </dl>
+            <div class="chips" role="group" aria-label="bKash mode">
+              <Chip selected={s.bkash_mode === "trx"} onClick={() => set("bkash_mode", "trx")}>
+                Send Money + TrxID
+              </Chip>
+              <Chip selected={s.bkash_mode === "checkout"} onClick={() => set("bkash_mode", "checkout")}>
+                Auto Checkout API
+              </Chip>
+            </div>
+            <Field
+              id="set-bkash-num"
+              label="bKash number (shown to users)"
+              dir="ltr"
+              placeholder="01XXXXXXXXX"
+              value={s.bkash_number}
+              onInput={(v) => set("bkash_number", v.replace(/[^\d+]/g, ""))}
+            />
+            {s.bkash_mode === "checkout" ? (
+              <>
+                <List>
+                  <Row
+                    toggle={{ on: !!s.bkash_sandbox, onChange: (v) => set("bkash_sandbox", v ? 1 : 0) }}
+                    title="bKash Sandbox mode"
+                    meta="Turn off for live production payments"
+                  />
+                </List>
+                <Field id="set-bk-key" label="bKash App Key" dir="ltr" value={s.bkash_app_key} onInput={(v) => set("bkash_app_key", v)} />
+                <Field id="set-bk-secret" label="bKash App Secret" type="password" dir="ltr" value={s.bkash_app_secret} onInput={(v) => set("bkash_app_secret", v)} />
+                <Field id="set-bk-user" label="bKash Username" dir="ltr" value={s.bkash_username} onInput={(v) => set("bkash_username", v)} />
+                <Field id="set-bk-pass" label="bKash Password" type="password" dir="ltr" value={s.bkash_password} onInput={(v) => set("bkash_password", v)} />
+              </>
+            ) : null}
+            <a href="#/admin/bkash" class="btn sm soft">
+              Manage bKash transactions
+            </a>
+          </Section>
+
           <Section header="Price sync">
             <List>
-              <Row toggle={{ on: !!s.sync_enabled, onChange: (v) => set("sync_enabled", v ? 1 : 0) }} wrap title="Update prices automatically" meta="Checks NotPanel for new prices and services" />
+              <Row toggle={{ on: !!s.sync_enabled, onChange: (v) => set("sync_enabled", v ? 1 : 0) }} wrap title="Update prices automatically" meta="Checks smm-api-v3 for new prices and services" />
               <Row
                 toggle={{ on: !!s.only_timed, onChange: (v) => set("only_timed", v ? 1 : 0) }}
                 wrap
                 title="Only services with an average time"
-                meta="Lists only services NotPanel has measured delivery times for"
+                meta="Keep OFF for smm-api-v3"
               />
-              <Row toggle={{ on: !!s.auto_enable_new, onChange: (v) => set("auto_enable_new", v ? 1 : 0) }} wrap title="Put new services on sale" meta="Off: new NotPanel services arrive hidden" />
+              <Row toggle={{ on: !!s.auto_enable_new, onChange: (v) => set("auto_enable_new", v ? 1 : 0) }} wrap title="Put new services on sale" meta="Off: new API services arrive hidden" />
               {s.sync.running ? (
                 <Row
                   title="Syncing prices…"
@@ -1754,6 +2520,11 @@ function AdminSettings() {
                       Page <Num>{s.sync.page}</Num> of <Num>{s.sync.totalPages || "?"}</Num> · runs in the background
                       {s.sync.totalPages ? <Progress value={s.sync.page} max={s.sync.totalPages} label="Sync progress" /> : null}
                     </>
+                  }
+                  control={
+                    <Chip tint label="Retry sync now" disabled={syncing} onClick={syncNow}>
+                      {syncing ? "Syncing…" : "Run now"}
+                    </Chip>
                   }
                 />
               ) : (
@@ -1779,9 +2550,9 @@ function AdminSettings() {
             />
           </Section>
 
-          <Section header="Alerts & support" footer="Admin warns you when your NotPanel balance drops below the alert. The customers' Support button opens the support chat (empty: the bot).">
+          <Section header="Alerts & support" footer="Admin warns you when your API balance drops below the alert. The customers' Support button opens the support chat (empty: the bot).">
             <dl class="card">
-              <Kv label="Warn when NotPanel balance is below" id="set-low">
+              <Kv label="Warn when API balance is below" id="set-low">
                 <Num>
                   {"$"}
                   {numInput("low_balance", "set-low")}
@@ -1872,7 +2643,23 @@ function AdminSettings() {
             help="Shown in the app and by /terms. Telegram requires terms for Stars payments."
           />
 
-          <NotPanelKeySection hint={s.key_hint} source={s.notpanel_key_source} onSaved={(key_hint) => res.set({ ...res.data!, key_hint })} />
+          <NotPanelKeySection
+            hint={s.key_hint}
+            source={s.notpanel_key_source}
+            apiUrl={s.api_url}
+            apiUrlSaved={s.api_url_saved}
+            apiUrlSource={s.api_url_source}
+            onSaved={(r) =>
+              res.set({
+                ...res.data!,
+                ...(r.key_hint !== undefined ? { key_hint: r.key_hint } : {}),
+                ...(r.key_source ? { notpanel_key_source: r.key_source } : {}),
+                ...(r.api_url ? { api_url: r.api_url } : {}),
+                ...(r.api_url_saved !== undefined ? { api_url_saved: r.api_url_saved } : {}),
+                ...(r.api_url_source ? { api_url_source: r.api_url_source } : {}),
+              })
+            }
+          />
 
           {s.owners ? <AdminsSection owners={s.owners} onChanged={(owners) => res.set({ ...res.data!, owners })} /> : null}
 
@@ -1887,7 +2674,7 @@ function AdminSettings() {
               </Kv>
             </dl>
             <List>
-              <Row accent title={connecting ? "Reconnecting…" : "Reconnect bot & NotPanel updates"} onClick={reconnect} disabled={connecting} chevron={false} />
+              <Row accent title={connecting ? "Reconnecting…" : "Reconnect bot & API updates"} onClick={reconnect} disabled={connecting} chevron={false} />
               <Row
                 accent
                 title={previewing ? "Sending previews…" : "Preview bot messages"}

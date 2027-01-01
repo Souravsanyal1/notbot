@@ -9,7 +9,7 @@ import type { OrderView, ServiceDetail, ServiceField } from "../../shared/types"
 import { platformName } from "../../shared/platforms";
 import { api, ApiError, cachedApi } from "../api";
 import { starsToCover } from "../../shared/stars";
-import { amount, balance, duration, iso, lower, lrm, num, short, stars } from "../format";
+import { amount, balance, bdtAmount, duration, iso, lower, lrm, num, short, stars } from "../format";
 import { t } from "../i18n";
 import { Icon, StarIcon } from "../icons";
 import { refreshMe } from "../me";
@@ -315,6 +315,12 @@ export function OrderForm({ serviceId, query }: { serviceId: number; query: URLS
             <Chip selected>
               <span>
                 <Num>{amount(svc.rate)}</Num>
+                {bdtAmount(svc.rate) ? (
+                  <>
+                    {" · "}
+                    <Num>{bdtAmount(svc.rate)!}</Num>
+                  </>
+                ) : null}
                 {fixed ? null : ` ${t("common.per1k")}`}
               </span>
             </Chip>
@@ -469,6 +475,21 @@ export function OrderForm({ serviceId, query }: { serviceId: number; query: URLS
             plate="var(--cream)"
             icon={<StarIcon size={17} />}
           />
+          {me.bkashEnabled ? (
+            <PayOption
+              on={false}
+              onClick={() => {
+                const needUsd = Math.max(total - me.balance, 0) / 1_000_000;
+                const bdt = Math.max(Math.ceil(needUsd * (me.bdtPerUsd || 120)), me.minTopupBdt);
+                const ret = `/s/${svc.id}${link.trim() ? `?link=${enc(link.trim())}&qty=${quantity}` : ""}`;
+                navigate(`/topup?bkash=1&amountBdt=${bdt}&ret=${enc(ret)}`);
+              }}
+              title="bKash (৳)"
+              sub={<Num>{bdtAmount(total) ?? `৳${me.minTopupBdt}`}</Num>}
+              plate="var(--pink)"
+              icon={<span style={{ fontWeight: 800, fontSize: "15px", color: "#e2136e" }}>৳</span>}
+            />
+          ) : null}
         </div>
         {error ? <Notice tone="error">{error}</Notice> : null}
       </Section>
@@ -497,6 +518,11 @@ export function OrderForm({ serviceId, query }: { serviceId: number; query: URLS
           </div>
           <div class="amt" aria-live="polite">
             <Num>{stars(totalStars)}</Num>
+            {bdtAmount(total) ? (
+              <div class="t-footnote hint" style={{ textAlign: "right" }}>
+                <Num>{bdtAmount(total)!}</Num>
+              </div>
+            ) : null}
           </div>
         </div>
         <p class="note center">

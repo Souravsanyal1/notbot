@@ -5,6 +5,20 @@ import { meStore } from "./store";
 /** Stars per $1 from the server (every amount is stored in micro-USD and only shown as Stars) */
 export const starsRate = () => meStore.get()?.starsPerUsd ?? 0;
 
+/** BDT per $1 from the server (only shown alongside Stars when bKash is enabled) */
+export const bdtRate = () => {
+  const me = meStore.get();
+  return me?.bkashEnabled && me.bdtPerUsd > 0 ? me.bdtPerUsd : 0;
+};
+
+/** Whole BDT (৳) rounded up for a micro-USD price, or null when bKash is off. */
+export function bdtAmount(micro: number): string | null {
+  const rate = bdtRate();
+  if (!rate || micro <= 0) return null;
+  const taka = Math.ceil((micro / 1_000_000) * rate);
+  return `৳${num(taka)}`;
+}
+
 /** A micro-USD price, charge, refund or credit → "2 ⭐" (rounded up, like every price users see) */
 export function amount(micro: number, opts: { sign?: boolean } = {}): string {
   return stars(shownStars(micro, starsRate()), opts);

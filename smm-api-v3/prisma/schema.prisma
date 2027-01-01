@@ -1,0 +1,267 @@
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "linux-musl-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum OrderStatus {
+  PENDING
+  SUBMITTING
+  IN_PROGRESS
+  PROCESSING
+  COMPLETED
+  PARTIAL
+  CANCELED
+  FAILED
+  SUBMISSION_UNKNOWN
+}
+
+enum LedgerEntryType {
+  TOPUP
+  RESERVE
+  REFUND
+  PARTIAL_REFUND
+  ADJUSTMENT
+}
+
+enum RequestActionStatus {
+  PENDING
+  SUBMITTED
+  COMPLETED
+  REJECTED
+  FAILED
+}
+
+enum ProviderAdapterType {
+  STANDARD_V2
+  NOTPANEL_V3
+}
+
+model Account {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  currency     String   @default("USD")
+  /// Integer micro-USD (1 USD = 1_000_000 micro-USD). Never store floats.
+  balanceMicro BigInt   @default(0)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  apiKeys        ApiKey[]
+  orders         Order[]
+  ledgerEntries  LedgerEntry[]
+  refillRequests RefillRequest[]
+  cancelRequests CancelRequest[]
+  idempotencies  IdempotencyRecord[]
+
+  @@index([isActive])
+}
+
+model ApiKey {
+  id         String    @id @default(cuid())
+  accountId  String
+  label      String
+  /// HMAC-SHA256 hash of the raw API key using API_KEY_PEPPER.
+  keyHash    String    @unique
+  /// Non-sensitive prefix for log/audit correlation (e.g. "smm_live_ab12").
+  keyPrefix  String
+  isActive   Boolean   @default(true)
+  lastUsedAt DateTime?
+  expiresAt  DateTime?
+  createdAt  DateTime  @default(now())
+  revokedAt  DateTime?
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([accountId, isActive])
+}
+
+model ServiceCategory {
+  id        Int      @id @default(autoincrement())
+  /// Must match one of the 6 supported canonical categories.
+  name      String   @unique
+  slug      String   @unique
+  sortOrder Int      @default(0)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  services Service[]
+}
+
+model Service {
+  id               Int      @id @default(autoincrement())
+  categoryId       Int
+  name             String
+  type             String   @default("Default")
+  /// Retail rate per 1,000 units in integer micro-USD.
+  ratePer1000Micro BigInt
+  minQuantity      Int
+  maxQuantity      Int
+  supportsRefill   Boolean  @default(false)
+  supportsCancel   Boolean  @default(false)
+  supportsDripfeed Boolean  @default(false)
+  isActive         Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  category ServiceCategory          @relation(fields: [categoryId], references: [id])
+  mappings ProviderServiceMapping[]
+  orders   Order[]
+
+  @@index([categoryId, isActive])
+  @@index([isActive])
+}
+
+model Provider {
+  id              String              @id @default(cuid())
+  code            String              @unique
+  name            String
+  adapter         ProviderAdapterType @default(STANDARD_V2)
+  apiUrl          String
+  /// AES-256-GCM encrypted API key (iv:tag:ciphertext in base64). Optional if supplied via PROVIDERS_JSON.
+  apiKeyEncrypted String?
+  timeoutMs       Int                 @default(25000)
+  isActive        Boolean             @default(true)
+  lastBalanceMicro BigInt?
+  lastBalanceAt   DateTime?
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  mappings ProviderServiceMapping[]
+  orders   Order[]
+
+  @@index([isActive])
+}
+
+model ProviderServiceMapping {
+  id                String   @id @default(cuid())
+  serviceId         Int
+  providerId        String
+  /// Real provider service ID configured by the operator. Never invent IDs.
+  externalServiceId String
+  /// Lower priority number is tried first.
+  priority          Int      @default(1)
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  service  Service  @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  provider Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@unique([serviceId, providerId])
+  @@index([serviceId, isActive, priority])
+}
+
+model Order {
+  id                Int         @id @default(autoincrement())
+  accountId         String
+  serviceId         Int
+  providerId        String?
+  externalServiceId String?
+  providerOrderId   String?
+  /// Optional client-supplied idempotency key.
+  requestId         String?
+  /// Hash of (accountId, serviceId, normalizedLink, quantity) for duplicate-window protection.
+  dedupKey          String?
+  link              String
+  quantity          Int
+  comments          String?
+  runs              Int?
+  intervalMinutes   Int?
+  chargeMicro       BigInt
+  refundedMicro     BigInt      @default(0)
+  startCount        Int?
+  remains           Int?
+  status            OrderStatus @default(PENDING)
+  lastError         String?
+  lastSyncedAt      DateTime?
+  syncAttempts      Int         @default(0)
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  account        Account         @relation(fields: [accountId], references: [id])
+  service        Service         @relation(fields: [serviceId], references: [id])
+  provider       Provider?       @relation(fields: [providerId], references: [id])
+  ledgerEntries  LedgerEntry[]
+  refillRequests RefillRequest[]
+  cancelRequests CancelRequest[]
+
+  @@unique([accountId, requestId])
+  @@index([accountId, status])
+  @@index([providerId, providerOrderId])
+  @@index([status, lastSyncedAt])
+  @@index([accountId, dedupKey, createdAt])
+}
+
+model LedgerEntry {
+  id                String          @id @default(cuid())
+  accountId         String
+  orderId           Int?
+  type              LedgerEntryType
+  /// Signed micro-USD delta: negative for RESERVE, positive for TOPUP/REFUND/PARTIAL_REFUND.
+  amountMicro       BigInt
+  balanceAfterMicro BigInt
+  currency          String          @default("USD")
+  /// Prevents double-charging or double-refunding.
+  idempotencyKey    String          @unique
+  description       String
+  createdAt         DateTime        @default(now())
+
+  account Account @relation(fields: [accountId], references: [id])
+  order   Order?  @relation(fields: [orderId], references: [id])
+
+  @@index([accountId, createdAt])
+  @@index([orderId])
+}
+
+model RefillRequest {
+  id               Int                 @id @default(autoincrement())
+  accountId        String
+  orderId          Int
+  providerRefillId String?
+  status           RequestActionStatus @default(PENDING)
+  errorMessage     String?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  account Account @relation(fields: [accountId], references: [id])
+  order   Order   @relation(fields: [orderId], references: [id])
+
+  @@index([accountId, orderId])
+}
+
+model CancelRequest {
+  id           Int                 @id @default(autoincrement())
+  accountId    String
+  orderId      Int
+  status       RequestActionStatus @default(PENDING)
+  errorMessage String?
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+
+  account Account @relation(fields: [accountId], references: [id])
+  order   Order   @relation(fields: [orderId], references: [id])
+
+  @@index([accountId, orderId])
+}
+
+model IdempotencyRecord {
+  id           String   @id @default(cuid())
+  accountId    String
+  requestId    String
+  action       String
+  payloadHash  String
+  responseJson Json
+  statusCode   Int      @default(200)
+  createdAt    DateTime @default(now())
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, requestId])
+  @@index([createdAt])
+}

@@ -97,6 +97,10 @@ export function App() {
   } else if (!me) {
     key = "loading";
     screen = <AppSkeleton />;
+  } else if (me.isAdmin && route.parts[0] === "admin") {
+    // Admins can always open the admin panel directly without being blocked by language, terms or channel gates
+    key = route.path + "?" + route.query;
+    screen = <LazyAdminRoutes parts={route.parts.slice(1)} query={route.query} />;
   } else if (!me.langChosen) {
     key = "lang";
     screen = <LanguagePick />;

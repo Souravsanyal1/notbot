@@ -84,6 +84,13 @@ export interface Me {
   /** Smallest / largest top-up, whole Stars */
   minTopup: number;
   maxTopup: number;
+  /** bKash / BDT (৳) top-up settings for users */
+  bkashEnabled: boolean;
+  bdtPerUsd: number;
+  minTopupBdt: number;
+  maxTopupBdt: number;
+  bkashMode: "trx" | "checkout";
+  bkashNumber: string | null;
   supportUsername: string | null;
   /** Update channel link (Profile tile + join step) */
   channelUrl: string | null;

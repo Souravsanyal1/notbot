@@ -10,10 +10,23 @@ export const DEFAULTS = {
   // Top-up limits in whole Stars (users see and pay in Stars; the balance is credited their dollar value)
   min_topup_stars: 50,
   max_topup_stars: 10_000,
+  // bKash (BDT ৳) payments & auto transaction controls
+  bkash_enabled: 1,
+  bdt_per_usd: 120,
+  min_topup_bdt: 50,
+  max_topup_bdt: 50_000,
+  bkash_mode: "trx", // "trx" (Send Money + TrxID) | "checkout" (bKash Tokenized Checkout API)
+  bkash_number: "", // bKash Personal/Merchant number shown to users
+  bkash_auto_approve: 0, // 1 = auto-credit trx submissions immediately (use only if verified via SMS/webhook)
+  bkash_sandbox: 1,
+  bkash_app_key: "",
+  bkash_app_secret: "",
+  bkash_username: "",
+  bkash_password: "",
   sync_enabled: 1,
   sync_every_hours: 6,
   auto_enable_new: 1,
-  only_timed: 1, // list only services that have a measured average delivery time
+  only_timed: 0, // list only services that have a measured average delivery time (off for smm-api-v3)
   low_balance: 5_000_000,
   support_username: "",
   // Update channel: users must join it before using the app (bot must be an admin there). Off until a channel is set.
@@ -50,7 +63,8 @@ export const DEFAULTS = {
   owner_ids: "", // admins claimed or added in the app (env OWNER_IDS also counts)
   claim_code_hash: "", // SHA-256 of the one-time admin claim code
   claim_expires: 0,
-  np_api_key: "", // NotPanel key saved via setup/admin (env NOTPANEL_API_KEY is the fallback)
+  np_api_key: "", // smm-api-v3 API key saved via setup/admin (env NOTPANEL_API_KEY is the fallback)
+  np_api_url: "", // smm-api-v3 endpoint URL saved via admin (env NOTPANEL_API_URL is the fallback)
   logo_ver: 0, // > 0: a logo exists (value busts caches); negative: removed
   banner_ver: 0,
   setup_done: 0,

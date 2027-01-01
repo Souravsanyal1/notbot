@@ -1,7 +1,7 @@
 // Home (`/`, tab "New order"), design spec §5.1. Also exports PlatformGrid (§5.15), used by the platform picker sheet.
 import { useEffect, useState } from "preact/hooks";
 import type { PlatformItem, ServiceItem } from "../../shared/types";
-import { platformName } from "../../shared/platforms";
+import { PLATFORM_ORDER, platformName } from "../../shared/platforms";
 import { ApiError, api, cachedApi } from "../api";
 import { refreshMe } from "../me";
 import { ArtHomeHero } from "../art";
@@ -154,7 +154,11 @@ export function Home() {
           <Section variant="title" header={t("home.platforms")}>
             <div class="card">
               {list ? (
-                <PlatformGrid items={list} class={gridIn ? "stagger fast" : undefined} onPick={(slug) => navigate(`/p/${enc(slug)}`)} />
+                <PlatformGrid
+                  items={list.length ? list : PLATFORM_ORDER.slice(0, 15).map((slug) => ({ slug, name: platformName(slug), count: 0 }))}
+                  class={gridIn ? "stagger fast" : undefined}
+                  onPick={(slug) => navigate(`/p/${enc(slug)}`)}
+                />
               ) : platforms.error ? (
                 <ErrorState compact error={platforms.error} onRetry={platforms.reload} />
               ) : (

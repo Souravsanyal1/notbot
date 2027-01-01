@@ -9,6 +9,7 @@ import { botPlain } from "../i18n";
 import { cancelOrder, getOrderRow, OrderError, orderView, placeOrder, refillOrder, refreshOrder, type OrderRow } from "../orders";
 import { createInvoice, TooManyInvoices } from "../payments";
 import { attachReferral, channelGateRequired, onHomeReached, parseRef, referralStats, RetryLater, rewardStars, verifyChannel } from "../growth";
+import { bdtToMicroUsd, bkashConfigured, bkashCreateCheckout, BkashError, bkashGrantToken, creditBkashPayment, normalizeBdPhone, validTrxId } from "../bkash";
 import { checkDraft, orderCharge } from "../pricing";
 import { brandInfo } from "../brand";
 import { getSettings, type Settings } from "../settings";
@@ -143,6 +144,12 @@ async function meView(c: C, background?: (p: Promise<unknown>) => void): Promise
     starsPerUsd: s.stars_per_usd,
     minTopup: s.min_topup_stars,
     maxTopup: Math.min(s.max_topup_stars, MAX_STARS_PER_PAYMENT),
+    bkashEnabled: !!s.bkash_enabled,
+    bdtPerUsd: s.bdt_per_usd,
+    minTopupBdt: s.min_topup_bdt,
+    maxTopupBdt: s.max_topup_bdt,
+    bkashMode: s.bkash_mode === "checkout" && bkashConfigured(s) ? "checkout" : "trx",
+    bkashNumber: s.bkash_number || null,
     supportUsername: s.support_username || null,
     channelUrl: s.channel_url || null,
     channelRequired: await channelGateRequired(c.env, s, u, { background }),
@@ -396,4 +403,101 @@ app.get("/payments/:id", async (c) => {
     .first<{ id: number; status: string; order_id: number | null }>();
   if (!p) return err(c, 404, "NOT_FOUND");
   return c.json({ id: p.id, status: p.status, orderId: p.order_id, balance: c.get("user").balance });
+});
+
+// ---- bKash (BDT ৳) top-ups ----
+
+app.get("/wallet/bkash", async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT id, amount_bdt, amount_usd, bdt_per_usd, mode, status, trx_id, sender_number, note, created_at, paid_at
+     FROM bkash_payments WHERE user_id = ?1 ORDER BY id DESC LIMIT 20`,
+  )
+    .bind(c.get("user").id)
+    .all();
+  return c.json({ items: results });
+});
+
+app.get("/wallet/bkash/status/:id", async (c) => {
+  const p = await c.env.DB.prepare("SELECT id, status, amount_bdt, amount_usd, trx_id FROM bkash_payments WHERE id = ?1 AND user_id = ?2")
+    .bind(Number(c.req.param("id")), c.get("user").id)
+    .first<{ id: number; status: string; amount_bdt: number; amount_usd: number; trx_id: string | null }>();
+  if (!p) return err(c, 404, "NOT_FOUND");
+  return c.json({ ...p, balance: c.get("user").balance });
+});
+
+app.post("/wallet/bkash/create", async (c) => {
+  if (await channelGateRequired(c.env, c.get("settings"), c.get("user"))) return err(c, 403, "CHANNEL_REQUIRED");
+  const s = c.get("settings");
+  if (!s.bkash_enabled) return err(c, 400, "BKASH_DISABLED", { message: "bKash payments are currently disabled." });
+  const b = await readBody<{ amountBdt?: unknown; trxId?: unknown; senderNumber?: unknown }>(c);
+  if (!b) return err(c, 400, "INVALID_BODY");
+  const amountBdt = Number(b.amountBdt);
+  if (!Number.isFinite(amountBdt) || amountBdt < s.min_topup_bdt || amountBdt > s.max_topup_bdt) {
+    return err(c, 400, "INVALID_AMOUNT", { min: s.min_topup_bdt, max: s.max_topup_bdt });
+  }
+  const roundedBdt = Math.round(amountBdt * 100) / 100;
+  const amountUsd = bdtToMicroUsd(roundedBdt, s.bdt_per_usd);
+  if (amountUsd <= 0) return err(c, 400, "INVALID_AMOUNT");
+  const u = c.get("user");
+  const now = Math.floor(Date.now() / 1000);
+  const useCheckout = s.bkash_mode === "checkout" && bkashConfigured(s);
+
+  if (useCheckout) {
+    const ins = await c.env.DB.prepare(
+      `INSERT INTO bkash_payments (user_id, amount_bdt, amount_usd, bdt_per_usd, mode, status, created_at)
+       VALUES (?1, ?2, ?3, ?4, 'checkout', 'pending', ?5)`,
+    )
+      .bind(u.id, roundedBdt, amountUsd, s.bdt_per_usd, now)
+      .run();
+    const paymentId = Number(ins.meta.last_row_id);
+    try {
+      const idToken = await bkashGrantToken(s);
+      const origin = new URL(c.req.url).origin;
+      const checkout = await bkashCreateCheckout(s, {
+        idToken,
+        amountBdt: roundedBdt,
+        merchantInvoiceNumber: `NB-${paymentId}`,
+        callbackURL: `${origin}/hooks/bkash/callback?id=${paymentId}`,
+        payerReference: String(u.id),
+      });
+      await c.env.DB.prepare("UPDATE bkash_payments SET bkash_payment_id = ?2 WHERE id = ?1").bind(paymentId, checkout.paymentID).run();
+      return c.json({ ok: true, mode: "checkout", paymentId, bkashURL: checkout.bkashURL, amountBdt: roundedBdt, amountUsd });
+    } catch (e) {
+      const msg = e instanceof BkashError ? e.message : (e as Error).message;
+      await c.env.DB.prepare("UPDATE bkash_payments SET status = 'failed', note = ?2 WHERE id = ?1").bind(paymentId, msg.slice(0, 200)).run();
+      return err(c, 502, "BKASH_ERROR", { message: msg });
+    }
+  }
+
+  // Send Money / TrxID mode
+  const trxId = typeof b.trxId === "string" ? b.trxId.trim().toUpperCase() : "";
+  const senderRaw = typeof b.senderNumber === "string" ? b.senderNumber.trim() : "";
+  const senderNumber = normalizeBdPhone(senderRaw);
+  if (!validTrxId(trxId)) return err(c, 400, "INVALID_TRX_ID", { message: "Enter a valid bKash TrxID (6-20 letters/digits)." });
+  if (!senderNumber) return err(c, 400, "INVALID_PHONE", { message: "Enter a valid Bangladesh bKash number (01XXXXXXXXX)." });
+
+  const dup = await c.env.DB.prepare("SELECT id FROM bkash_payments WHERE trx_id = ?1").bind(trxId).first<{ id: number }>();
+  if (dup) return err(c, 409, "DUPLICATE_TRX_ID", { message: "This TrxID has already been used." });
+
+  const ins = await c.env.DB.prepare(
+    `INSERT INTO bkash_payments (user_id, amount_bdt, amount_usd, bdt_per_usd, mode, status, trx_id, sender_number, created_at)
+     VALUES (?1, ?2, ?3, ?4, 'trx', 'pending', ?5, ?6, ?7)`,
+  )
+    .bind(u.id, roundedBdt, amountUsd, s.bdt_per_usd, trxId, senderNumber, now)
+    .run();
+  const paymentId = Number(ins.meta.last_row_id);
+
+  let autoCredited = false;
+  if (s.bkash_auto_approve) {
+    autoCredited = await creditBkashPayment(c.env, paymentId, { trxId, senderNumber, note: "auto-approved" });
+  }
+  return c.json({
+    ok: true,
+    mode: "trx",
+    paymentId,
+    status: autoCredited ? "paid" : "pending",
+    amountBdt: roundedBdt,
+    amountUsd,
+    trxId,
+  });
 });

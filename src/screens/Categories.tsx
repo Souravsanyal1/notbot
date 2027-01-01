@@ -3,7 +3,7 @@ import { useState } from "preact/hooks";
 import type { CategoryItem } from "../../shared/types";
 import { platformName } from "../../shared/platforms";
 import { cachedApi } from "../api";
-import { amount } from "../format";
+import { amount, bdtAmount } from "../format";
 import { t } from "../i18n";
 import { categoryLook, Icon } from "../icons";
 import { back, enc, navigate } from "../router";
@@ -14,10 +14,17 @@ import { PlatformSheet } from "./Pickers";
 /** "from 10 ⭐", with the price kept left-to-right inside the translated phrase (Arabic). */
 function fromPrice(rate: number) {
   const [before, after = ""] = t("cat.from", { price: "\u0000" }).split("\u0000");
+  const taka = bdtAmount(rate);
   return (
     <>
       {before}
       <Num>{amount(rate)}</Num>
+      {taka ? (
+        <>
+          {" · "}
+          <Num>{taka}</Num>
+        </>
+      ) : null}
       {after}
     </>
   );

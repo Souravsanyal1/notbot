@@ -3,8 +3,10 @@
 
 # Telegram bot token from @BotFather (https://t.me/BotFather)
 BOT_TOKEN=123456:ABC-DEF
-# NotPanel API key (https://notpanel.com/developers). Optional here: it can also be pasted in the setup page.
-NOTPANEL_API_KEY=np_live_xxx
+# smm-api-v3 API key. Optional here: it can also be pasted in the setup page or Admin panel.
+NOTPANEL_API_KEY=smm_live_xxx
+# Your smm-api-v3 API endpoint URL (defaults to http://localhost:3000/api/v3).
+NOTPANEL_API_URL=http://localhost:3000/api/v3
 
 # Local development only, not asked for on deploy: opens the app in a normal browser as this Telegram user id
 # DEV_FAKE_USER_ID=1

@@ -1,6 +1,6 @@
 import { Fragment, type ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { api, pollDelay } from "../api";
+import { api, ApiError, pollDelay } from "../api";
 import { ArtTopUpSuccess } from "../art";
 import { balanceStars } from "../../shared/stars";
 import { balance, num, stars, starsRate } from "../format";
@@ -11,9 +11,10 @@ import { Confetti, reducedMotion, useCountUp } from "../motion";
 import { back, navigate, useRoute } from "../router";
 import { meStore } from "../store";
 import { haptic, openInvoice } from "../tg";
-import { BackNav, BottomButtons, LargeTitle, Num, Presets, Screen, Section, errText, toast } from "../ui";
+import { BackNav, BottomButtons, Chip, Field, LargeTitle, List, Notice, Num, Presets, Row, Screen, Section, errText, toast } from "../ui";
 
 const PRESETS = [50, 100, 250, 500, 1000, 2500, 5000, 10000];
+const BDT_PRESETS = [50, 100, 250, 500, 1000, 2500, 5000];
 /** The "Custom" chip: clears the field for any amount within the limits */
 const CUSTOM = -1;
 /** Pre-selected amount when the route has no `?amount=`. */
@@ -44,20 +45,242 @@ function safeRet(v: string | null): string | null {
 
 type Done = { added: number; oldBalance: number; paymentId: number; confirmed: boolean };
 
-/** Add funds with Telegram Stars. After paying, the same route shows the success view. */
+/** Add funds with Telegram Stars or bKash (BDT ৳). After paying, the same route shows the success view. */
 export function TopUp() {
   const { query } = useRoute();
+  const me = meStore.use()!;
   const ret = safeRet(query.get("ret"));
   const [done, setDone] = useState<Done | null>(null);
+  const [method, setMethod] = useState<"stars" | "bkash">(query.get("bkash") ? "bkash" : "stars");
+
+  useEffect(() => {
+    const bk = query.get("bkash");
+    if (bk === "paid") {
+      void refreshMe().catch(() => {});
+      toast("bKash payment confirmed!", "ok");
+    } else if (bk === "failed" || bk === "cancelled") {
+      toast(bk === "cancelled" ? "bKash payment cancelled." : "bKash payment failed.", "error");
+    }
+  }, []);
+
   return (
     <>
       <BackNav to={ret ?? "/wallet"} />
-      {done ? <TopUpSuccess {...done} ret={ret} /> : <TopUpForm initial={query.get("amount")} onDone={setDone} backTo={ret ?? "/wallet"} />}
+      {done ? (
+        <TopUpSuccess {...done} ret={ret} />
+      ) : method === "bkash" && me.bkashEnabled ? (
+        <BkashTopUpForm initialBdt={query.get("amountBdt")} onSwitchStars={() => setMethod("stars")} backTo={ret ?? "/wallet"} />
+      ) : (
+        <TopUpForm
+          initial={query.get("amount")}
+          onDone={setDone}
+          backTo={ret ?? "/wallet"}
+          onSwitchBkash={me.bkashEnabled ? () => setMethod("bkash") : undefined}
+        />
+      )}
     </>
   );
 }
 
-function TopUpForm({ initial, onDone, backTo }: { initial: string | null; onDone: (d: Done) => void; backTo: string }) {
+function BkashTopUpForm({ initialBdt, onSwitchStars, backTo }: { initialBdt: string | null; onSwitchStars: () => void; backTo: string }) {
+  const me = meStore.use()!;
+  const [amountText, setAmountText] = useState(() => {
+    const n = initialBdt && /^\d+(\.\d{1,2})?$/.test(initialBdt) ? Number(initialBdt) : 250;
+    return String(Math.min(Math.max(Math.ceil(n), me.minTopupBdt), me.maxTopupBdt > 0 ? me.maxTopupBdt : Math.ceil(n)));
+  });
+  const [sender, setSender] = useState("");
+  const [trxId, setTrxId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ tone: "info" | "error"; text: string } | null>(null);
+  const [recent, setRecent] = useState<{ id: number; amount_bdt: number; status: string; trx_id: string | null; created_at: number }[]>([]);
+
+  const loadRecent = () => {
+    api<{ items: typeof recent }>("/wallet/bkash").then((r) => setRecent(r.items), () => undefined);
+  };
+  useEffect(() => {
+    loadRecent();
+  }, []);
+
+  const amountBdt = Number(amountText) || 0;
+  const approxUsd = me.bdtPerUsd > 0 ? amountBdt / me.bdtPerUsd : 0;
+  const approxStars = Math.floor(approxUsd * me.starsPerUsd);
+  const presets = BDT_PRESETS.filter((p) => p >= me.minTopupBdt && p <= me.maxTopupBdt);
+
+  const submit = async () => {
+    if (busy) return;
+    if (!Number.isFinite(amountBdt) || amountBdt < me.minTopupBdt || amountBdt > me.maxTopupBdt) {
+      setMsg({ tone: "error", text: `Enter an amount between ৳${me.minTopupBdt} and ৳${me.maxTopupBdt}.` });
+      return;
+    }
+    if (me.bkashMode === "trx") {
+      if (!sender.trim()) return void setMsg({ tone: "error", text: "Enter your bKash sender number (01XXXXXXXXX)." });
+      if (!trxId.trim()) return void setMsg({ tone: "error", text: "Enter the bKash TrxID." });
+    }
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await api<{ mode: "checkout" | "trx"; status?: string; bkashURL?: string; amountBdt: number }>("/wallet/bkash/create", {
+        body: {
+          amountBdt,
+          senderNumber: sender.trim(),
+          trxId: trxId.trim().toUpperCase(),
+        },
+      });
+      if (r.mode === "checkout" && r.bkashURL) {
+        location.href = r.bkashURL;
+        return;
+      }
+      if (r.status === "paid") {
+        await refreshMe().catch(() => {});
+        setMsg({ tone: "info", text: `৳${r.amountBdt} credited to your balance!` });
+        toast("Balance added via bKash!", "ok");
+      } else {
+        setMsg({ tone: "info", text: `৳${r.amountBdt} submitted (TrxID: ${trxId.trim().toUpperCase()}). Waiting for verification.` });
+        toast("bKash request submitted", "ok");
+      }
+      setTrxId("");
+      loadRecent();
+    } catch (e) {
+      const text = e instanceof ApiError && typeof e.details?.message === "string" ? e.details.message : errText(e);
+      setMsg({ tone: "error", text });
+    }
+    setBusy(false);
+  };
+
+  return (
+    <Screen
+      bottom="native"
+      overlay={
+        <BottomButtons
+          main={{
+            text: me.bkashMode === "checkout" ? `Pay ৳${amountBdt || me.minTopupBdt} with bKash` : `Submit ৳${amountBdt || me.minTopupBdt} bKash`,
+            onClick: submit,
+            progress: busy,
+            shine: true,
+          }}
+          secondary={{ text: t("common.back"), onClick: () => back(backTo) }}
+        />
+      }
+    >
+      <LargeTitle size="title" title="Add funds" sub={tn("topup.balance", { amount: <Num>{balance(me.balance)}</Num> })} />
+
+      <div class="chips" role="group" aria-label="Payment method" style={{ marginBottom: "12px" }}>
+        <Chip onClick={onSwitchStars}>⭐ Telegram Stars</Chip>
+        <Chip selected onClick={() => undefined}>
+          ৳ bKash (BDT)
+        </Chip>
+      </div>
+
+      <Section
+        header="Amount (Bangla Taka ৳)"
+        footer={`Rate: ৳${me.bdtPerUsd} = $1 · Min ৳${me.minTopupBdt} · Max ৳${me.maxTopupBdt}${approxStars > 0 ? ` · You get ≈ ${approxStars} ⭐ ($${approxUsd.toFixed(2)})` : ""}`}
+      >
+        <div class="card amount-card">
+          <div class="row1" dir="ltr">
+            <span class="stars-eq" aria-hidden="true" style={{ fontWeight: 700, fontSize: "24px", color: "#e2136e" }}>
+              ৳
+            </span>
+            <input
+              id="amt-bdt"
+              class="num-l"
+              inputMode="decimal"
+              dir="ltr"
+              autoComplete="off"
+              placeholder={String(me.minTopupBdt)}
+              value={amountText}
+              onInput={(e) => {
+                setAmountText(e.currentTarget.value.replace(/[^\d.]/g, ""));
+                setMsg(null);
+              }}
+            />
+          </div>
+          {presets.length ? (
+            <Presets
+              value={presets.includes(amountBdt) ? amountBdt : CUSTOM}
+              options={[...presets.map((p): [number, string] => [p, `৳${p}`]), [CUSTOM, "Custom"]]}
+              label="BDT amount"
+              onChange={(v) => {
+                setMsg(null);
+                setAmountText(v === CUSTOM ? "" : String(v));
+              }}
+            />
+          ) : null}
+        </div>
+      </Section>
+
+      {me.bkashMode === "trx" ? (
+        <Section header="bKash Send Money / TrxID" footer="Send the exact amount in BDT, then paste your sender number and TrxID below.">
+          {me.bkashNumber ? (
+            <div class="card pad" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: "8px" }}>
+              <div>
+                <div class="t-footnote hint">bKash Number</div>
+                <b class="mono" dir="ltr">
+                  {me.bkashNumber}
+                </b>
+              </div>
+              <Chip
+                tint
+                onClick={() => {
+                  void navigator.clipboard?.writeText(me.bkashNumber!);
+                  toast("bKash number copied", "ok");
+                }}
+              >
+                Copy
+              </Chip>
+            </div>
+          ) : (
+            <Notice tone="warn">Admin has not set a bKash number yet.</Notice>
+          )}
+          <Field
+            id="bkash-sender"
+            label="Your bKash number"
+            inputMode="tel"
+            dir="ltr"
+            placeholder="01XXXXXXXXX"
+            value={sender}
+            onInput={(v) => (setSender(v.replace(/[^\d+]/g, "")), setMsg(null))}
+          />
+          <Field
+            id="bkash-trx"
+            label="Transaction ID (TrxID)"
+            dir="ltr"
+            placeholder="e.g. BL78K2X9PQ"
+            value={trxId}
+            onInput={(v) => (setTrxId(v.toUpperCase().replace(/[^A-Z0-9]/g, "")), setMsg(null))}
+          />
+        </Section>
+      ) : (
+        <Section header="Auto Checkout">
+          <Notice tone="info">Tap the button below to pay securely via bKash Tokenized Checkout. Your balance will be credited automatically.</Notice>
+        </Section>
+      )}
+
+      {msg ? <Notice tone={msg.tone === "error" ? "error" : "info"}>{msg.text}</Notice> : null}
+
+      <button type="button" class="btn sm" disabled={busy} onClick={submit} style={{ background: "#e2136e", color: "#fff" }}>
+        {busy ? <span class="spin" aria-hidden="true" /> : null}
+        {me.bkashMode === "checkout" ? `Pay ৳${amountBdt || me.minTopupBdt} with bKash` : `Submit ৳${amountBdt || me.minTopupBdt} bKash`}
+      </button>
+
+      {recent.length ? (
+        <Section header="Recent bKash payments">
+          <List>
+            {recent.map((r) => (
+              <Row
+                key={r.id}
+                title={`৳${r.amount_bdt}`}
+                meta={`${r.trx_id ? `TrxID ${r.trx_id} · ` : ""}${r.status}`}
+                value={<span class={`status ${r.status === "paid" ? "st-done" : r.status === "pending" ? "st-wait" : "st-cancel"}`}>{r.status}</span>}
+              />
+            ))}
+          </List>
+        </Section>
+      ) : null}
+    </Screen>
+  );
+}
+
+function TopUpForm({ initial, onDone, backTo, onSwitchBkash }: { initial: string | null; onDone: (d: Done) => void; backTo: string; onSwitchBkash?: () => void }) {
   const me = meStore.use()!;
   const [text, setText] = useState(() => prefill(initial, me.minTopup, me.maxTopup));
   const [busy, setBusy] = useState(false);
@@ -120,6 +343,15 @@ function TopUpForm({ initial, onDone, backTo }: { initial: string | null; onDone
   return (
     <Screen bottom="native" overlay={<BottomButtons main={{ text: t("topup.pay", { stars: num(amount > 0 ? amount : me.minTopup) }), onClick: pay, progress: busy, shine: true }} secondary={{ text: t("common.back"), onClick: () => back(backTo) }} />}>
       <LargeTitle size="title" title={t("topup.title")} sub={tn("topup.balance", { amount: <Num>{balance(me.balance)}</Num> })} />
+
+      {onSwitchBkash ? (
+        <div class="chips" role="group" aria-label="Payment method" style={{ marginBottom: "12px" }}>
+          <Chip selected onClick={() => undefined}>
+            ⭐ Telegram Stars
+          </Chip>
+          <Chip onClick={onSwitchBkash}>৳ bKash (BDT)</Chip>
+        </div>
+      ) : null}
 
       <Section
         labelFor="amt"

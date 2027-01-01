@@ -6,7 +6,7 @@
 // ones with `services?service=<ids>`. Only changed rows are written.
 import type { Env } from "./env";
 import { looksLikeNotPanelKey } from "../shared/brand";
-import { npCall, npKey, NotPanelError, usdToMicro, type NpService } from "./notpanel";
+import { npCall, npKey, usdToMicro, type NpService } from "./notpanel";
 import { rebuildSummaryStmts } from "./catalog";
 import { bumpCatalogStmt, getSettings, setSettings, type Settings } from "./settings";
 
@@ -112,21 +112,21 @@ const UPSERT = `INSERT INTO services (id, platform, category, category_slug, nam
     hash = excluded.hash, present = 1, missed = 0, updated_at = excluded.updated_at`;
 
 /** One cron tick: start a run when due, then process the next few catalog pages. */
-export async function syncTick(env: Env): Promise<void> {
+export async function syncTick(env: Env): Promise<{ error?: string }> {
   const s = await getSettings(env, { fresh: true });
   // A fresh install has no NotPanel key until setup saves one: nothing to sync yet
-  if (!looksLikeNotPanelKey(npKey(env, s))) return;
+  if (!looksLikeNotPanelKey(npKey(env, s))) return {};
   const now = Math.floor(Date.now() / 1000);
   let state = s.sync_state ? (JSON.parse(s.sync_state) as SyncState) : null;
   if (!state) {
     const due = !s.last_sync_at || (s.sync_enabled && now - s.last_sync_at >= s.sync_every_hours * 3600);
-    if (!due) return;
+    if (!due) return {};
     await startSync(env);
     state = JSON.parse((await getSettings(env, { fresh: true })).sync_state) as SyncState;
   }
   if (now - state.startedAt > MAX_RUN_SECONDS) {
     await finish(env, s, { ...state.stats, error: "Sync took too long and was stopped" }, null);
-    return;
+    return { error: "Sync took too long and was stopped" };
   }
 
   const last = state.totalPages ? Math.min(state.totalPages, state.page + PAGES_PER_TICK - 1) : state.page;
@@ -135,9 +135,10 @@ export async function syncTick(env: Env): Promise<void> {
   try {
     pages = await Promise.all(nums.map((page) => npCall<CatalogPage>(env, "catalog", { page, limit: PAGE_SIZE })));
   } catch (e) {
-    console.warn("sync: catalog fetch failed, will retry", (e as Error).message);
-    if (e instanceof NotPanelError && !e.retryable && e.code !== "API_RATE_LIMITED") await finish(env, s, { ...state.stats, error: e.message }, null);
-    return;
+    const msg = (e as Error).message;
+    console.warn("sync: catalog fetch failed", msg);
+    await finish(env, s, { ...state.stats, error: msg }, null);
+    return { error: msg };
   }
   if (state.page === 1) {
     state.catalogAt = pages[0].catalog_updated_at;
@@ -145,7 +146,7 @@ export async function syncTick(env: Env): Promise<void> {
     // Nothing changed at NotPanel since our last full run: done after one request.
     if (!state.force && s.last_catalog_at && s.last_catalog_at === state.catalogAt) {
       await finish(env, s, { ...state.stats, unchanged: true, total: -1 }, null);
-      return;
+      return {};
     }
   }
 
@@ -187,8 +188,10 @@ export async function syncTick(env: Env): Promise<void> {
         for (const d of list) details.set(Number(d.service), d);
       }
     } catch (e) {
-      console.warn("sync: details fetch failed, will retry", (e as Error).message);
-      return; // retry the same pages next tick
+      const msg = (e as Error).message;
+      console.warn("sync: details fetch failed", msg);
+      await finish(env, s, { ...state.stats, error: msg }, null);
+      return { error: msg };
     }
 
     const rows: unknown[][] = [];
@@ -255,6 +258,7 @@ export async function syncTick(env: Env): Promise<void> {
   state.page = last + 1;
   if (state.page > state.totalPages) await finish(env, s, state.stats, state);
   else await setSettings(env, { sync_state: JSON.stringify(state) });
+  return {};
 }
 
 /** End of a run: retire services NotPanel no longer lists, rebuild browse lists, save the summary. */

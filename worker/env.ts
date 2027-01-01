@@ -7,6 +7,8 @@ export interface Env {
   BOT_TOKEN: string;
   /** NotPanel API key. Optional: it can also be pasted in the setup page / admin panel (saved in settings). */
   NOTPANEL_API_KEY?: string;
+  /** Optional API endpoint override (e.g. local or deployed smm-api-v3). Defaults to https://notpanel.com/api/v3. */
+  NOTPANEL_API_URL?: string;
   /** Overrides the webhook secret derived from BOT_TOKEN (keeps an already registered webhook working). */
   TG_WEBHOOK_SECRET?: string;
   /** Secret path segment for the legacy /setup/<secret> routes. Unset/empty = all /setup routes return 404. */

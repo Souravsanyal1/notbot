@@ -210,12 +210,21 @@ const jsonResponse = (body: unknown, status = 200) => new Response(JSON.stringif
 describe("NotPanel key gate", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("accepts only np_live_ keys of a sane length", async () => {
+  it("accepts np_live_ and smm_live_ keys of a sane length", async () => {
     const { looksLikeNotPanelKey } = await import("../shared/brand");
+    const smmKey = "smm_live_" + "aB12_cD34-eF56gH78iJ90kL";
     expect(looksLikeNotPanelKey(GOOD_KEY)).toBe(true);
     expect(looksLikeNotPanelKey(`  ${GOOD_KEY}  `)).toBe(true);
-    for (const bad of ["", "np_live_", "np_live_short", "sk_live_" + "a".repeat(40), "np_test_" + "a".repeat(40), GOOD_KEY + "!", "x" + GOOD_KEY, 123, null])
+    expect(looksLikeNotPanelKey(smmKey)).toBe(true);
+    for (const bad of ["", "np_live_", "np_live_short", "smm_live_short", "sk_live_" + "a".repeat(40), "np_test_" + "a".repeat(40), GOOD_KEY + "!", "x" + GOOD_KEY, 123, null])
       expect(looksLikeNotPanelKey(bad)).toBe(false);
+  });
+
+  it("npBaseUrl uses env override when set and defaults to local smm-api-v3", async () => {
+    const { npBaseUrl, NotPanelError } = await import("../worker/notpanel");
+    expect(npBaseUrl()).toBe("http://localhost:3000/api/v3");
+    expect(npBaseUrl({ NOTPANEL_API_URL: "https://api.example.com/api/v3/" })).toBe("https://api.example.com/api/v3");
+    expect(() => npBaseUrl({ NOTPANEL_API_URL: "ftp://example.com/api" })).toThrow(NotPanelError);
   });
 
   it("np() refuses a foreign key before any network call", async () => {
@@ -404,7 +413,7 @@ describe("branding settings validation", () => {
   it("builds BrandInfo with safe fallbacks", async () => {
     const { brandInfo, brandName } = await import("../worker/brand");
     const { DEFAULTS } = await import("../worker/settings");
-    expect(brandName(DEFAULTS)).toBe("NotBot");
+    expect(brandName(DEFAULTS)).toBe("TestBot");
     expect(brandInfo({ ...DEFAULTS, brand_name: "Rocket", logo_ver: 3, website_url: "http://bad", brand_preset: "neon" })).toEqual({
       name: "Rocket",
       logoUrl: "/media/logo?v=3",
@@ -556,7 +565,7 @@ describe("bot profile in every language", () => {
     expect(ABOUT_LANGS.slice(0, LANGS.length)).toEqual([...LANGS]);
     expect(new Set(ABOUT_LANGS).size).toBe(ABOUT_LANGS.length);
     expect(ABOUT_LANGS.length).toBeGreaterThanOrEqual(70);
-    for (const brand of ["NotBot", "A".repeat(40), "Ракета SMM Супер Бот Продвижение Аккаунтов"]) {
+    for (const brand of ["TestBot", "A".repeat(40), "Ракета SMM Супер Бот Продвижение Аккаунтов"]) {
       const about = botAboutAll(brand);
       for (const l of ABOUT_LANGS) {
         expect(l).toMatch(/^[a-z]{2}$/);

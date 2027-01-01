@@ -11,7 +11,7 @@ import { claimLink, createClaimCode } from "../claim";
 import { setAllCommands } from "../commands";
 import { registerNotPanelWebhook, setMenuButton, setTelegramWebhook, syncBotTexts } from "../connect";
 import { type Env, ownerIds } from "../env";
-import { npKey, verifyNotPanelKey, type KeyCheck } from "../notpanel";
+import { npBaseUrl, npKey, verifyNotPanelKey, type KeyCheck } from "../notpanel";
 import { isLimited, recordFailure } from "../rateLimit";
 import { bustSettings, getSettings, setSettings, type Settings } from "../settings";
 import { tg } from "../telegram";
@@ -59,13 +59,14 @@ setup.use("*", async (c, next) => {
 });
 
 /** NotPanel check of the effective key, remembered for a minute (it costs two NotPanel requests) */
-let keyMemo: { key: string; at: number; result: KeyCheck } | null = null;
+let keyMemo: { key: string; baseUrl: string; at: number; result: KeyCheck } | null = null;
 export async function checkEffectiveKey(env: Env, s: Settings): Promise<KeyCheck> {
   const key = npKey(env, s);
+  const baseUrl = npBaseUrl(env, s);
   if (!key) return { ok: false, code: "NOT_NOTPANEL_KEY", message: "No NotPanel API key yet." };
-  if (keyMemo && keyMemo.key === key && Date.now() - keyMemo.at < 60_000) return keyMemo.result;
-  const result = await verifyNotPanelKey(key);
-  keyMemo = { key, at: Date.now(), result };
+  if (keyMemo && keyMemo.key === key && keyMemo.baseUrl === baseUrl && Date.now() - keyMemo.at < 60_000) return keyMemo.result;
+  const result = await verifyNotPanelKey(key, baseUrl);
+  keyMemo = { key, baseUrl, at: Date.now(), result };
   return result;
 }
 
@@ -131,10 +132,11 @@ setup.post("/notpanel-key", async (c) => {
   const b = await readBody<{ key?: unknown }>(c);
   if (!b || typeof b.key !== "string" || b.key.length > 200) return fail(c, 400, "INVALID_BODY");
   const key = b.key.trim();
-  const check = await verifyNotPanelKey(key);
+  const baseUrl = npBaseUrl(c.env, g.s);
+  const check = await verifyNotPanelKey(key, baseUrl);
   if (!check.ok) return fail(c, 400, check.code, { message: check.message });
   await setSettings(c.env, { np_api_key: key });
-  keyMemo = { key, at: Date.now(), result: check };
+  keyMemo = { key, baseUrl, at: Date.now(), result: check };
   return c.json(await buildStatus(c.env, await getSettings(c.env, { fresh: true })));
 });
 

@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { notpanelSignature, timingSafeEqual } from "../auth";
+import { bkashExecutePayment, bkashGrantToken, creditBkashPayment } from "../bkash";
 import type { Env } from "../env";
 import type { NpStatus } from "../notpanel";
 import { applyStatus, type OrderRow } from "../orders";
@@ -49,4 +50,39 @@ hooks.post("/notpanel", async (c) => {
   };
   c.executionCtx.waitUntil(work().catch((e) => console.error("webhook failed", e)));
   return c.text("ok");
+});
+
+/** bKash Tokenized Checkout callback: executes payment and atomically credits user balance once. */
+hooks.get("/bkash/callback", async (c) => {
+  const paymentIdParam = Number(c.req.query("id") ?? 0);
+  const bkashPaymentID = c.req.query("paymentID") ?? "";
+  const status = (c.req.query("status") ?? "").toLowerCase();
+  const origin = new URL(c.req.url).origin;
+  const redirect = (state: string, extra = "") => c.redirect(`${origin}/#/topup?bkash=${encodeURIComponent(state)}${extra}`);
+
+  if (!paymentIdParam) return redirect("failed");
+  if (status !== "success" || !bkashPaymentID) {
+    await c.env.DB.prepare("UPDATE bkash_payments SET status = 'failed', note = ?2 WHERE id = ?1 AND status = 'pending'")
+      .bind(paymentIdParam, `bKash callback: ${status || "cancelled"}`)
+      .run();
+    return redirect(status === "cancel" ? "cancelled" : "failed");
+  }
+
+  const s = await getSettings(c.env, { fresh: true });
+  try {
+    const idToken = await bkashGrantToken(s);
+    const exec = await bkashExecutePayment(s, { idToken, paymentID: bkashPaymentID });
+    await creditBkashPayment(c.env, paymentIdParam, {
+      trxId: exec.trxID,
+      senderNumber: exec.customerMsisdn ?? null,
+      note: `bKash checkout auto-verified`,
+    });
+    return redirect("paid", `&pid=${paymentIdParam}`);
+  } catch (e) {
+    const msg = (e as Error).message.slice(0, 200);
+    await c.env.DB.prepare("UPDATE bkash_payments SET status = 'failed', note = ?2 WHERE id = ?1 AND status = 'pending'")
+      .bind(paymentIdParam, msg)
+      .run();
+    return redirect("failed");
+  }
 });

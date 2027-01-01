@@ -33,8 +33,18 @@ export function PlatformSheet({ current, sub, onPick, onClose }: { current: stri
     <Sheet title={t("sheet.platform")} sub={sub ?? t("sheet.platformSub")} onClose={onClose}>
       {list.error ? (
         <ErrorState compact error={list.error} onRetry={list.reload} />
+      ) : list.data ? (
+        list.data.length ? (
+          <div class="card">
+            <PlatformGrid items={list.data} current={current} onPick={onPick} class="stagger fast" />
+          </div>
+        ) : (
+          <EmptyState compact art="search" title={t("svc.empty")} />
+        )
       ) : (
-        <div class="card">{list.data ? <PlatformGrid items={list.data} current={current} onPick={onPick} class="stagger fast" /> : <SkeletonGrid />}</div>
+        <div class="card">
+          <SkeletonGrid />
+        </div>
       )}
     </Sheet>
   );
